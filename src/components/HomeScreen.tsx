@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {ARCHETYPES} from '../engine/personalities.ts';
+import {FeedbackForm} from './FeedbackSection.tsx';
 import {PWAInstallButton} from './PWAInstallButton.tsx';
 
 interface HomeScreenProps {
@@ -98,6 +99,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Personalità PNG
+            </a>
+            <a
+              href="#feedback"
+              className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Feedback
             </a>
           </nav>
 
@@ -479,12 +486,57 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </div>
         </section>
+        {/* Player Feedback & Bug Reports */}
+        <section id="feedback" className="border-t border-white/8 py-12 lg:py-16">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className="lg:col-span-5">
+                <p className="text-xs font-medium text-[#C9A45C] tracking-wide">
+                  Sviluppo aperto · Feedback giocatori
+                </p>
+                <h2 className="mt-2 font-display text-2xl sm:text-3xl font-semibold text-[#F4F3EE]">
+                  Lascia un consiglio o segnala un bug
+                </h2>
+                <p className="mt-3 text-sm text-[#A2A7B0] leading-relaxed">
+                  Tradimento o Lealtà evolve grazie alle partite reali dei giocatori. Segnalaci
+                  eventuali errori tecnici, dialoghi dei PNG da affinare o idee per nuove regole e
+                  minigiochi.
+                </p>
+                <div className="mt-6 space-y-3 text-xs text-[#8E949E] border-t border-white/8 pt-5">
+                  <p>
+                    <span className="text-[#ECECE8] font-medium">Bug tecnici:</span> indica la fase
+                    di gioco e il dispositivo utilizzato per aiutarci a riprodurlo subito.
+                  </p>
+                  <p>
+                    <span className="text-[#ECECE8] font-medium">Dialoghi PNG e Game Master:</span>{' '}
+                    segnala risposte fuori contesto o suggerisci nuove battute per gli archetipi.
+                  </p>
+                  <p>
+                    <span className="text-[#ECECE8] font-medium">Sempre raggiungibile:</span> puoi
+                    inviare una segnalazione anche durante la partita dall’icona in alto senza
+                    perdere il turno.
+                  </p>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#15181C]/86 backdrop-blur-sm p-5 sm:p-6">
+                <FeedbackForm defaultNickname={playerName} />
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer className="border-t border-white/8 py-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#7B818C]">
           <span>Tradimento o Lealtà — Gioco tattico open-source mobile-first · Ispirato a The Traitors</span>
-          <span>Motore deterministico locale & stanze WebSocket in tempo reale</span>
+          <div className="flex items-center gap-4">
+            <a href="#feedback" className="text-[#C4C7CE] hover:text-[#E9D39D] transition-colors">
+              Consigli e Bug
+            </a>
+            <span aria-hidden="true">·</span>
+            <span>Motore deterministico locale & stanze WebSocket</span>
+          </div>
         </div>
       </footer>
     </div>

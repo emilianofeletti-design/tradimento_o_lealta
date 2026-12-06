@@ -1,3 +1,4 @@
+import fs from 'fs/promises';
 import http from 'http';
 import path from 'path';
 import {fileURLToPath} from 'url';
@@ -117,9 +118,35 @@ function getUniqueCode(): string {
   return `${generateRoomCode().slice(0, 4)}${Date.now().toString(36).slice(-2).toUpperCase()}`;
 }
 
+const ALLOWED_FEEDBACK_CATEGORIES = new Set(['bug', 'suggestion', 'gameplay']);
+const feedbackRateBuckets = new Map<string, number[]>();
+const FEEDBACK_WINDOW_MS = 10 * 60 * 1000;
+const FEEDBACK_MAX_PER_WINDOW = 8;
+const MAX_FEEDBACK_FILE_BYTES = 5 * 1024 * 1024;
+
+function isFeedbackRateLimited(ipKey: string, now: number): boolean {
+  const recent = (feedbackRateBuckets.get(ipKey) || []).filter(
+    (ts) => now - ts < FEEDBACK_WINDOW_MS
+  );
+  if (recent.length >= FEEDBACK_MAX_PER_WINDOW) {
+    feedbackRateBuckets.set(ipKey, recent);
+    return true;
+  }
+  recent.push(now);
+  feedbackRateBuckets.set(ipKey, recent);
+  if (feedbackRateBuckets.size > 500) {
+    for (const [key, timestamps] of feedbackRateBuckets.entries()) {
+      if (timestamps.every((ts) => now - ts >= FEEDBACK_WINDOW_MS)) {
+        feedbackRateBuckets.delete(key);
+      }
+    }
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({limit: '32kb'}));
 
   app.get('/api/health', (_req, res) => {
     res.json({ok: true, activeRooms: rooms.size});
@@ -139,6 +166,83 @@ async function startServer() {
       playerCount: room.state.players.filter((p) => !p.isBot).length,
       totalSeats: room.state.players.length,
     });
+  });
+
+  app.post('/api/feedback', async (req, res) => {
+    const now = Date.now();
+    const ipKey = String(req.socket.remoteAddress || 'unknown').slice(0, 64);
+    if (isFeedbackRateLimited(ipKey, now)) {
+      res.status(429).json({ok: false, error: 'Troppi invii ravvicinati. Riprova tra qualche minuto.'});
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    if (!body) {
+      res.status(400).json({ok: false, error: 'Richiesta non valida.'});
+      return;
+    }
+
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    if (!ALLOWED_FEEDBACK_CATEGORIES.has(category)) {
+      res.status(400).json({ok: false, error: 'Categoria non valida.'});
+      return;
+    }
+
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (message.length < 5 || message.length > 2000) {
+      res.status(400).json({ok: false, error: 'Il messaggio deve contenere tra 5 e 2000 caratteri.'});
+      return;
+    }
+
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+    const nickname = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, 40) : 'Anonimo';
+
+    let safeDiagnostics: Record<string, string | number | boolean> | undefined;
+    if (body.diagnostics && typeof body.diagnostics === 'object' && !Array.isArray(body.diagnostics)) {
+      const d = body.diagnostics as Record<string, unknown>;
+      safeDiagnostics = {};
+      if (typeof d.phase === 'string') safeDiagnostics.phase = d.phase.slice(0, 40);
+      if (typeof d.round === 'number' && Number.isFinite(d.round)) safeDiagnostics.round = Math.max(0, Math.min(99, Math.trunc(d.round)));
+      if (typeof d.mode === 'string') safeDiagnostics.mode = d.mode.slice(0, 30);
+      if (typeof d.playersCount === 'number' && Number.isFinite(d.playersCount)) {
+        safeDiagnostics.playersCount = Math.max(0, Math.min(20, Math.trunc(d.playersCount)));
+      }
+      if (typeof d.viewport === 'string') safeDiagnostics.viewport = d.viewport.slice(0, 24);
+      if (typeof d.standalonePwa === 'boolean') safeDiagnostics.standalonePwa = d.standalonePwa;
+    }
+
+    const entry = {
+      id: `fb_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date(now).toISOString(),
+      category,
+      title,
+      nickname: nickname || 'Anonimo',
+      message,
+      diagnostics: safeDiagnostics,
+    };
+
+    try {
+      const dataDir = path.resolve(__dirname, 'data');
+      const feedbackFile = path.resolve(dataDir, 'feedback.jsonl');
+      if (!feedbackFile.startsWith(dataDir + path.sep)) {
+        res.status(500).json({ok: false, error: 'Percorso di salvataggio non valido.'});
+        return;
+      }
+      await fs.mkdir(dataDir, {recursive: true});
+      let currentSize = 0;
+      try {
+        const stat = await fs.stat(feedbackFile);
+        currentSize = stat.size;
+      } catch {
+        currentSize = 0;
+      }
+      if (currentSize < MAX_FEEDBACK_FILE_BYTES) {
+        await fs.appendFile(feedbackFile, `${JSON.stringify(entry)}\n`, 'utf8');
+      }
+      res.status(201).json({ok: true, id: entry.id});
+    } catch {
+      res.status(500).json({ok: false, error: 'Impossibile salvare la segnalazione sul server.'});
+    }
   });
 
   const server = http.createServer(app);

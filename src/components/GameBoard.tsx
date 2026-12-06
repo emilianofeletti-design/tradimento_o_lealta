@@ -7,6 +7,7 @@ import {
   BookOpen,
   LayoutGrid,
   MessageSquare,
+  MessageSquarePlus,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type {
 } from '../engine/types.ts';
 import {ChatPanel} from './ChatPanel.tsx';
 import {DossierPanel} from './DossierPanel.tsx';
+import {FeedbackModal} from './FeedbackSection.tsx';
 import {TacticalActionPanel} from './TacticalActionPanel.tsx';
 
 interface GameBoardProps {
@@ -65,6 +67,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const [mobileTab, setMobileTab] = useState<MobileTab>('TABLE');
   const [unreadChat, setUnreadChat] = useState(0);
   const [lastSeenChatCount, setLastSeenChatCount] = useState(view.chat.length + (view.whispers?.length ?? 0));
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const me = view.players.find((p) => p.id === view.meId);
 
   useEffect(() => {
     const totalMsgs = view.chat.length + (view.whispers?.length ?? 0);
@@ -149,6 +153,16 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 <VolumeX className="w-4 h-4" />
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen(true)}
+              aria-label="Invia consiglio o segnala bug"
+              title="Invia consiglio o segnala bug"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </header>
@@ -231,6 +245,12 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           })}
         </div>
       </nav>
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        defaultNickname={me?.name}
+        gameView={view}
+      />
     </div>
   );
 };

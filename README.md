@@ -16,6 +16,7 @@ Gioco tattico di deduzione sociale **mobile-first**, **open source** e **100% gr
   - **Comprensione linguistica italiana (NLU)** su 18 intenzioni conversazionali (confronto tra due sospettati, domande mirate su un giocatore, negazioni come *"non mi fido di X"*, follow-up contestuali come *"Perché?"* / *"Sono d'accordo"* / *"Ti sbagli"*, accuse, difese, patti, scudo, sabotaggi e sussurri).
   - **Generatore combinatorio multi-strato (NLG)** con memoria anti-ripetizione: combina aperture per archetipo, presa di posizione, prove dinamiche lette dallo stato reale della partita (voti passati, sabotaggi, credibilità, pressione) e chiusure interattive per generare **oltre 100.000 combinazioni logicamente coerenti per i PNG** e **oltre 25.000 variazioni narrative per il Game Master**, in meno di 1 ms e senza alcun modello pesante da scaricare su mobile.
   - **6 Archetipi PNG con database relazionale**: *Analista, Manipolatore, Istintivo, Gregario, Osservatore, Protettore*, ciascuno con matrice di fiducia, sospetto, credibilità, calore e alleanze che evolve ad ogni mossa e messaggio.
+- **Consigli e Segnalazione Bug integrati**: modulo dedicato nella Home e finestra rapida raggiungibile in qualsiasi momento da Lobby e partita (senza perdere il turno), con allegato opzionale del contesto tecnico (fase, giorno, schermo), salvataggio su server (`POST /api/feedback` in `data/feedback.jsonl`) e invio in un clic su **GitHub Issues** o copia Markdown in modalità statica GitHub Pages / offline.
 
 ---
 

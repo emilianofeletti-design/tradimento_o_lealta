@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Link2,
+  MessageSquarePlus,
   Play,
   SlidersHorizontal,
   Users,
@@ -12,6 +13,7 @@ import {
 import {ARCHETYPES} from '../engine/personalities.ts';
 import type {ClientGameView, MatchTactics, Role, TacticsPreset} from '../engine/types.ts';
 import {TACTICS_PRESETS} from '../engine/types.ts';
+import {FeedbackModal} from './FeedbackSection.tsx';
 
 interface LobbyViewProps {
   view: ClientGameView;
@@ -31,6 +33,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [soloRoleChoice, setSoloRoleChoice] = useState<'RANDOM' | Role>('RANDOM');
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const me = view.players.find((p) => p.id === view.meId);
   const isHost = Boolean(me?.isHost);
@@ -88,8 +91,19 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             </span>
           </div>
 
-          <div className="font-mono text-xs text-[#A2A7B0] tabular-nums whitespace-nowrap">
-            {view.players.length}/12 posti
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-xs text-[#A2A7B0] tabular-nums whitespace-nowrap">
+              {view.players.length}/12 posti
+            </span>
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen(true)}
+              aria-label="Invia consiglio o segnala bug"
+              title="Invia consiglio o segnala bug"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </header>
@@ -501,6 +515,12 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
           </div>
         )}
       </div>
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        defaultNickname={me?.name}
+        gameView={view}
+      />
     </div>
   );
 };
