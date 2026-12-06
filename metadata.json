@@ -1,0 +1,6 @@
+{
+  "name": "Traditori",
+  "description": "Gioco tattico di deduzione sociale ispirato a The Traitors con stanze multiplayer in tempo reale, chat di discussione, modalità singola offline e motore deterministico senza AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
