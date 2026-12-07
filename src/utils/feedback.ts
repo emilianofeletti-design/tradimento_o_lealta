@@ -149,8 +149,9 @@ export function buildMailtoUrl(input: {
   message: string;
   nickname: string;
   diagnostics?: FeedbackDiagnostics;
+  email?: string;
 }): string | null {
-  const rawEmail = String(import.meta.env.VITE_FEEDBACK_EMAIL || '').trim();
+  const rawEmail = String(input.email || '').trim();
   if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
     return null;
   }
@@ -198,18 +199,7 @@ function saveFeedbackHistory(record: FeedbackRecord): FeedbackRecord[] {
 }
 
 function getSafeCustomEndpoint(): string | null {
-  const raw = String(import.meta.env.VITE_FEEDBACK_ENDPOINT || '').trim();
-  if (!raw) return null;
-  try {
-    if (raw.startsWith('/')) return raw;
-    const parsed = new URL(raw);
-    if (parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export async function submitFeedback(input: FeedbackSubmissionInput): Promise<{

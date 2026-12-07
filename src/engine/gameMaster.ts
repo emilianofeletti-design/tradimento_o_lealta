@@ -1,6 +1,7 @@
 import {
   applyBanishmentToDb,
   applyMissionToDb,
+  applyNightMurderToDb,
   applyStatementToDb,
   clamp,
   createRelationalDb,
@@ -22,7 +23,14 @@ import {
   generateContextualBotWhisper,
   generateContextualTraitorChatReplies,
 } from './nlpDialog.ts';
-import {composeGmNarrative, composeNpcUtterance} from './nlgCorpus.ts';
+import {
+  composeGmNarrative,
+  composeNpcUtterance,
+  getPronouns,
+  getThemedMissionTitle,
+  selectStoryArc,
+} from './nlgCorpus.ts';
+import {AVATAR_CATALOG, getAvatarById, getRandomAvatarId} from './avatars.ts';
 import {ARCHETYPES, BOT_ROSTER, PLAYER_ACCENTS, getInitials} from './personalities.ts';
 import type {
   ChatMessage,
@@ -57,19 +65,83 @@ export function generateRoomCode(): string {
   return code;
 }
 
+/**
+ * Ensures all bots draw random unique character photos from the residual pool
+ * of 40 portraits not currently selected by any human player.
+ */
+export function assignResidualBotAvatars(state: RoomGameState, reshuffleAll = false) {
+  const humans = state.players.filter((p) => !p.isBot);
+  const bots = state.players.filter((p) => p.isBot);
+
+  const takenIds = new Set<string>();
+  for (const h of humans) {
+    if (h.avatarId && getAvatarById(h.avatarId) && !takenIds.has(h.avatarId)) {
+      takenIds.add(h.avatarId);
+    } else {
+      const picked = getRandomAvatarId(takenIds);
+      h.avatarId = picked;
+      takenIds.add(picked);
+    }
+  }
+
+  // Keep existing valid non-colliding bot avatars unless reshuffleAll is requested
+  if (!reshuffleAll) {
+    for (const b of bots) {
+      if (b.avatarId && getAvatarById(b.avatarId) && !takenIds.has(b.avatarId)) {
+        takenIds.add(b.avatarId);
+      } else {
+        b.avatarId = undefined;
+      }
+    }
+  } else {
+    for (const b of bots) {
+      b.avatarId = undefined;
+    }
+  }
+
+  // Shuffle remaining catalog randomly so NPCs pick at random from the residual portraits
+  const residual = AVATAR_CATALOG.filter((a) => !takenIds.has(a.id)).slice();
+  for (let i = residual.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = residual[i];
+    residual[i] = residual[j];
+    residual[j] = tmp;
+  }
+
+  for (const b of bots) {
+    if (b.avatarId) continue;
+    const isFem = getPronouns(b.name).subj === 'lei';
+    const desiredGender: 'M' | 'F' = isFem ? 'F' : 'M';
+    const genderIdx = residual.findIndex((a) => a.gender === desiredGender && !takenIds.has(a.id));
+    const anyIdx = residual.findIndex((a) => !takenIds.has(a.id));
+    const pickIdx = genderIdx >= 0 ? genderIdx : anyIdx;
+    if (pickIdx >= 0) {
+      const chosen = residual[pickIdx];
+      b.avatarId = chosen.id;
+      takenIds.add(chosen.id);
+    } else {
+      b.avatarId = getRandomAvatarId(takenIds);
+      takenIds.add(b.avatarId);
+    }
+  }
+}
+
 export function createInitialRoomState(params: {
   roomCode: string;
   mode: 'MULTIPLAYER' | 'SOLO_OFFLINE';
   hostId: string;
   hostName: string;
+  hostAvatarId?: string;
   tactics?: MatchTactics;
 }): RoomGameState {
   const seed = Math.floor(Math.random() * 1_000_000_000) + 1337;
+  const validHostAvatar = getAvatarById(params.hostAvatarId)?.id ?? getRandomAvatarId();
   const host: Player = {
     id: params.hostId,
     name: params.hostName.trim() || 'Giocatore 1',
     initials: getInitials(params.hostName.trim() || 'G1'),
     accentHex: PLAYER_ACCENTS[0],
+    avatarId: validHostAvatar,
     isBot: false,
     isHost: true,
     connected: true,
@@ -125,6 +197,8 @@ export function createInitialRoomState(params: {
 
   if (params.mode === 'SOLO_OFFLINE') {
     syncBotRoster(state, state.tactics.totalBotFill);
+  } else {
+    assignResidualBotAvatars(state);
   }
 
   return state;
@@ -133,6 +207,9 @@ export function createInitialRoomState(params: {
 export function syncBotRoster(state: RoomGameState, desiredBotCount: number) {
   if (state.phase !== 'LOBBY') return;
   const humans = state.players.filter((p) => !p.isBot);
+  const existingBotsById = new Map(
+    state.players.filter((p) => p.isBot).map((b) => [b.id, b])
+  );
   const maxBots = Math.max(0, Math.min(11, 12 - humans.length));
   const targetBots = Math.min(maxBots, Math.max(0, desiredBotCount));
 
@@ -142,11 +219,14 @@ export function syncBotRoster(state: RoomGameState, desiredBotCount: number) {
   for (let i = 0; i < BOT_ROSTER.length && bots.length < targetBots; i++) {
     const profile = BOT_ROSTER[i];
     if (existingNames.has(profile.name.toLowerCase())) continue;
+    const botId = `bot_${i + 1}`;
+    const prevBot = existingBotsById.get(botId);
     bots.push({
-      id: `bot_${i + 1}`,
+      id: botId,
       name: profile.name,
       initials: profile.initials,
       accentHex: profile.accentHex,
+      avatarId: prevBot?.avatarId,
       isBot: true,
       isHost: false,
       connected: true,
@@ -162,13 +242,15 @@ export function syncBotRoster(state: RoomGameState, desiredBotCount: number) {
 
   state.players = [...humans, ...bots];
   state.tactics.totalBotFill = bots.length;
+  assignResidualBotAvatars(state);
   state.updatedAt = Date.now();
 }
 
 export function addHumanPlayer(
   state: RoomGameState,
   playerId: string,
-  name: string
+  name: string,
+  avatarId?: string
 ): {ok: boolean; error?: string} {
   const existing = state.players.find((p) => p.id === playerId);
   if (existing) {
@@ -176,6 +258,10 @@ export function addHumanPlayer(
     if (name.trim()) {
       existing.name = name.trim().slice(0, 20);
       existing.initials = getInitials(existing.name);
+    }
+    if (avatarId && getAvatarById(avatarId)) {
+      existing.avatarId = avatarId;
+      assignResidualBotAvatars(state);
     }
     state.updatedAt = Date.now();
     return {ok: true};
@@ -190,6 +276,12 @@ export function addHumanPlayer(
     return {ok: false, error: 'La stanza ha raggiunto il limite massimo di 12 giocatori.'};
   }
 
+  const takenHumanAvatars = new Set(humans.map((h) => h.avatarId).filter(Boolean) as string[]);
+  const chosenAvatar =
+    avatarId && getAvatarById(avatarId) && !takenHumanAvatars.has(avatarId)
+      ? avatarId
+      : getRandomAvatarId(takenHumanAvatars);
+
   const cleanName = name.trim().slice(0, 20) || `Ospite ${humans.length + 1}`;
   const accentHex = PLAYER_ACCENTS[humans.length % PLAYER_ACCENTS.length];
   const newPlayer: Player = {
@@ -197,6 +289,7 @@ export function addHumanPlayer(
     name: cleanName,
     initials: getInitials(cleanName),
     accentHex,
+    avatarId: chosenAvatar,
     isBot: false,
     isHost: false,
     connected: true,
@@ -213,8 +306,34 @@ export function addHumanPlayer(
   const keptBots = bots.slice(0, Math.max(0, 12 - (humans.length + 1)));
   state.players = [...humans, newPlayer, ...keptBots];
   state.tactics.totalBotFill = keptBots.length;
+  assignResidualBotAvatars(state);
   state.updatedAt = Date.now();
   return {ok: true};
+}
+
+export function updatePlayerAvatar(
+  state: RoomGameState,
+  playerId: string,
+  avatarId: string,
+  reshuffleBots = false
+) {
+  const player = state.players.find((p) => p.id === playerId && !p.isBot);
+  if (!player) return;
+  if (avatarId === 'RESHUFFLE_BOTS') {
+    assignResidualBotAvatars(state, true);
+    state.updatedAt = Date.now();
+    return;
+  }
+  if (!getAvatarById(avatarId)) return;
+  const previousAvatar = player.avatarId;
+  for (const other of state.players) {
+    if (other.id !== player.id && other.avatarId === avatarId) {
+      other.avatarId = other.isBot ? undefined : previousAvatar;
+    }
+  }
+  player.avatarId = avatarId;
+  assignResidualBotAvatars(state, reshuffleBots);
+  state.updatedAt = Date.now();
 }
 
 export function updateRoomTactics(state: RoomGameState, patch: Partial<MatchTactics>) {
@@ -278,110 +397,283 @@ function selectProceduralEvent(state: RoomGameState): GmEvent | null {
   const alive = state.players.filter((p) => p.alive);
   const aliveTraitors = alive.filter((p) => p.role === 'TRAITOR');
   const aliveFaithful = alive.filter((p) => p.role === 'FAITHFUL');
+  const eliminated = state.players.filter((p) => !p.alive);
+  const usedTitles = new Set(state.usedEventTitles ?? []);
 
-  const pool: Array<() => GmEvent> = [
-    () => ({
-      id: makeId('evt'),
-      round: state.round,
+  const pool: Array<{title: string; build: () => GmEvent}> = [
+    {
       title: 'Cassa Blindata delle Torri',
-      description:
-        'Il Game Master raddoppia il bottino della prova di oggi, ma ogni sabotaggio sottrarrà il doppio.',
-      effectLabel: 'Montepremi prova ×2',
-      effectType: 'DOUBLE_PRIZE',
-    }),
-    () => {
-      // Deterministic anonymous dossier clue: picks 2 players, guaranteeing at least 1 Traitor if possible
-      const traitor = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
-      const faithful = aliveFaithful[Math.floor(nextRandom(state) * aliveFaithful.length)];
-      const pair =
-        traitor && faithful
-          ? nextRandom(state) > 0.5
-            ? [traitor.name, faithful.name]
-            : [faithful.name, traitor.name]
-          : alive.slice(0, 2).map((p) => p.name);
-      return {
+      build: () => ({
         id: makeId('evt'),
         round: state.round,
-        title: 'Lettera Anonima sul Camino',
+        title: 'Cassa Blindata delle Torri',
         description:
-          'Un sigillo di ceralacca lascia un indizio verificato alla Tavola Rotonda: osservate le loro reazioni.',
-        effectLabel: `Indizio: almeno un Traditore tra ${pair[0]} e ${pair[1]}`,
-        effectType: 'ANONYMOUS_DOSSIER',
-        revealedClueText: `Dossier verificato: almeno uno tra ${pair[0]} e ${pair[1]} trama nell'ombra.`,
-      };
+          'Il Game Master raddoppia il bottino della prova di oggi, ma ogni sabotaggio sottrarrà il doppio.',
+        effectLabel: 'Montepremi prova ×2',
+        effectType: 'DOUBLE_PRIZE',
+      }),
     },
-    () => ({
-      id: makeId('evt'),
-      round: state.round,
+    {
+      title: 'Lettera Anonima sul Camino',
+      build: () => {
+        const traitor = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
+        const faithful = aliveFaithful[Math.floor(nextRandom(state) * aliveFaithful.length)];
+        const pair =
+          traitor && faithful
+            ? nextRandom(state) > 0.5
+              ? [traitor.name, faithful.name]
+              : [faithful.name, traitor.name]
+            : alive.slice(0, 2).map((p) => p.name);
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Lettera Anonima sul Camino',
+          description:
+            'Un sigillo di ceralacca lascia un indizio verificato alla Tavola Rotonda: osservate le loro reazioni.',
+          effectLabel: `Indizio: almeno un Traditore tra ${pair[0]} e ${pair[1]}`,
+          effectType: 'ANONYMOUS_DOSSIER',
+          revealedClueText: `Dossier verificato: almeno uno tra ${pair[0]} e ${pair[1]} trama nell'ombra.`,
+        };
+      },
+    },
+    {
       title: 'Armeria Aperta',
-      description:
-        'Due custodie contengono uno Scudo nella sala d’armi: chi cerca protezione oggi ha probabilità aumentate.',
-      effectLabel: 'Scudo potenziato in prova',
-      effectType: 'SHIELD_SURGE',
-    }),
-    () => {
-      // Spikes paranoia mildly in relational DB
-      for (const a of alive) {
-        for (const b of alive) {
-          if (a.id !== b.id && a.role !== 'TRAITOR') {
-            state.relationalDb.suspicion[a.id][b.id] = clamp(
-              (state.relationalDb.suspicion[a.id]?.[b.id] ?? 25) + 6,
-              0,
-              100
-            );
+      build: () => ({
+        id: makeId('evt'),
+        round: state.round,
+        title: 'Armeria Aperta',
+        description:
+          'Due custodie contengono uno Scudo nella sala d’armi: chi cerca protezione oggi ha probabilità aumentate.',
+        effectLabel: 'Scudo potenziato in prova',
+        effectType: 'SHIELD_SURGE',
+      }),
+    },
+    {
+      title: 'Blackout nella Galleria',
+      build: () => {
+        for (const a of alive) {
+          for (const b of alive) {
+            if (a.id !== b.id && a.role !== 'TRAITOR') {
+              state.relationalDb.suspicion[a.id][b.id] = clamp(
+                (state.relationalDb.suspicion[a.id]?.[b.id] ?? 25) + 6,
+                0,
+                100
+              );
+            }
           }
         }
-      }
-      return {
-        id: makeId('evt'),
-        round: state.round,
-        title: 'Blackout nella Galleria',
-        description:
-          'Le luci del castello saltano per tre minuti. I sussurri alimentano la diffidenza in tutto il gruppo.',
-        effectLabel: 'Sospetto collettivo +6%',
-        effectType: 'PARANOIA_SPIKE',
-      };
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Blackout nella Galleria',
+          description:
+            'Le luci si spengono per tre minuti. I sussurri alimentano la diffidenza in tutto il gruppo.',
+          effectLabel: 'Sospetto collettivo +6%',
+          effectType: 'PARANOIA_SPIKE',
+        };
+      },
     },
-    () => ({
-      id: makeId('evt'),
-      round: state.round,
+    {
       title: 'Giuramento della Tavola',
-      description:
-        'Ogni difesa pubblica pronunciata oggi rafforza il legame di fiducia più velocemente, ma espone a rischi se l’alleato cade.',
-      effectLabel: 'Alleanze accelerate',
-      effectType: 'OATH_OF_TRUST',
-    }),
-    () => {
-      // Psychological trait clue of one active traitor
-      const sampleTraitor = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
-      const arch = sampleTraitor?.archetype ? ARCHETYPES[sampleTraitor.archetype] : null;
-      const clue = arch
-        ? `Nota psicologica: almeno uno dei Traditori nel Castello possiede un profilo '${arch.label}' (${arch.summary.toLowerCase()}).`
-        : 'Nota psicologica: almeno uno dei Traditori è noto per la sua fredda lucidità strategica.';
-      return {
+      build: () => ({
         id: makeId('evt'),
         round: state.round,
-        title: 'Profilo Psicologico dell’Ombra',
+        title: 'Giuramento della Tavola',
         description:
-          'Il Game Master rinviene un fascicolo riservato nella biblioteca: un ritratto caratteriale di chi agisce nell’ombra.',
-        effectLabel: 'Indizio comportamentale svelato',
-        effectType: 'ANONYMOUS_DOSSIER',
-        revealedClueText: clue,
-      };
+          'Ogni difesa pubblica pronunciata oggi rafforza il legame di fiducia più velocemente, ma espone a rischi se l’alleato cade.',
+        effectLabel: 'Alleanze accelerate',
+        effectType: 'OATH_OF_TRUST',
+      }),
     },
-    () => ({
-      id: makeId('evt'),
-      round: state.round,
+    {
+      title: 'Profilo Psicologico dell’Ombra',
+      build: () => {
+        const sampleTraitor = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
+        const arch = sampleTraitor?.archetype ? ARCHETYPES[sampleTraitor.archetype] : null;
+        const clue = arch
+          ? `Nota psicologica: almeno uno dei Traditori possiede un profilo '${arch.label}' (${arch.summary.toLowerCase()}).`
+          : 'Nota psicologica: almeno uno dei Traditori è noto per la sua fredda lucidità strategica.';
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Profilo Psicologico dell’Ombra',
+          description:
+            'Il Game Master rinviene un fascicolo riservato nella biblioteca: un ritratto caratteriale di chi agisce nell’ombra.',
+          effectLabel: 'Indizio comportamentale svelato',
+          effectType: 'ANONYMOUS_DOSSIER',
+          revealedClueText: clue,
+        };
+      },
+    },
+    {
       title: 'Eco nei Corridoi di Pietra',
-      description:
-        'L’acustica delle volte amplifica i bisbigli: la sensibilità dell’origliamento sale per tutti i giocatori oggi.',
-      effectLabel: 'Origliamenti potenziati',
-      effectType: 'PARANOIA_SPIKE',
-    }),
+      build: () => ({
+        id: makeId('evt'),
+        round: state.round,
+        title: 'Eco nei Corridoi di Pietra',
+        description:
+          'L’acustica delle volte amplifica i bisbigli: la sensibilità dell’origliamento sale per tutti i giocatori oggi.',
+        effectLabel: 'Origliamenti potenziati',
+        effectType: 'PARANOIA_SPIKE',
+      }),
+    },
+    {
+      title: 'Specchio delle Alleanze',
+      build: () => {
+        const sortedFaithful = [...aliveFaithful].sort(
+          (a, b) => (state.relationalDb.credibility[b.id] ?? 0) - (state.relationalDb.credibility[a.id] ?? 0)
+        );
+        const honestSample = sortedFaithful[0];
+        const clue = honestSample
+          ? `Osservazione del Game Master: nei registri della prova precedente, la linea di ${honestSample.name} non mostra anomalie di sabotaggio.`
+          : 'Osservazione del Game Master: due ospiti al tavolo stanno consolidando un patto silenzioso.';
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Specchio delle Alleanze',
+          description:
+            'Lo specchio del salone restituisce un frammento di verità: un alibi parziale agita le certezze della Tavola.',
+          effectLabel: 'Alibi parziale emerso',
+          effectType: 'OATH_OF_TRUST',
+          revealedClueText: clue,
+        };
+      },
+    },
+    {
+      title: 'Scommessa del Tesoriere',
+      build: () => ({
+        id: makeId('evt'),
+        round: state.round,
+        title: 'Scommessa del Tesoriere',
+        description:
+          'Il Tesoriere mette in palio il doppio dell’oro per la prova di oggi, ma chi tradisce farà saltare il banco.',
+        effectLabel: 'Posta raddoppiata ×2',
+        effectType: 'DOUBLE_PRIZE',
+      }),
+    },
+    {
+      title: 'Testamento del Caduto',
+      build: () => {
+        const fallen = eliminated[eliminated.length - 1];
+        const t = aliveTraitors[0];
+        const f = aliveFaithful[Math.floor(nextRandom(state) * aliveFaithful.length)];
+        const suspectNames =
+          t && f && t.id !== f.id
+            ? nextRandom(state) > 0.5
+              ? `${t.name} o ${f.name}`
+              : `${f.name} o ${t.name}`
+            : alive[0]?.name ?? 'un ospite silenzioso';
+        const clue = fallen
+          ? `Biglietto lasciato da ${fallen.name} prima di uscire: "Tenete d’occhio ${suspectNames}, qualcosa non torna."`
+          : `Diario trovato in sala: "Uno tra ${suspectNames} evita sempre di esporsi per primo."`;
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Testamento del Caduto',
+          description:
+            'Il Game Master dissuggella una nota scritta in fretta e nascosta sotto un candelabro.',
+          effectLabel: 'Indizio postumo sul tavolo',
+          effectType: 'ANONYMOUS_DOSSIER',
+          revealedClueText: clue,
+        };
+      },
+    },
+    {
+      title: 'Campana della Mezzanotte',
+      build: () => {
+        const topHeat = [...alive].sort(
+          (a, b) => (state.relationalDb.heat[b.id] ?? 0) - (state.relationalDb.heat[a.id] ?? 0)
+        )[0];
+        if (topHeat) {
+          state.relationalDb.heat[topHeat.id] = clamp((state.relationalDb.heat[topHeat.id] ?? 0) + 8, 0, 100);
+        }
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Campana della Mezzanotte',
+          description:
+            'Dodici rintocchi spezzano la quiete: i riflettori del gruppo si concentrano sui profili più esposti.',
+          effectLabel: 'Pressione amplificata al tavolo',
+          effectType: 'PARANOIA_SPIKE',
+          revealedClueText: topHeat
+            ? `Il clima al tavolo si infiamma: molti sguardi convergono su ${topHeat.name}.`
+            : undefined,
+        };
+      },
+    },
+    {
+      title: 'Chiave della Sala Segreta',
+      build: () => ({
+        id: makeId('evt'),
+        round: state.round,
+        title: 'Chiave della Sala Segreta',
+        description:
+          'Una chiave dimenticata apre l’accesso a uno Scudo nascosto: caccia aperta alla protezione notturna.',
+        effectLabel: 'Scudo extra in gioco',
+        effectType: 'SHIELD_SURGE',
+      }),
+    },
+    {
+      title: 'Registro delle Firme',
+      build: () => {
+        const sampleTraitor = aliveTraitors[0];
+        const other = alive.find((p) => p.id !== sampleTraitor?.id && p.role === 'FAITHFUL');
+        const third = alive.find((p) => p.id !== sampleTraitor?.id && p.id !== other?.id);
+        const trio = [sampleTraitor?.name, other?.name, third?.name].filter(Boolean);
+        // Shuffle trio deterministically
+        if (trio.length === 3 && nextRandom(state) > 0.5) {
+          const tmp = trio[0];
+          trio[0] = trio[2];
+          trio[2] = tmp;
+        }
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Registro delle Firme',
+          description:
+            'Il registro della torre mostra tre firme recenti a inchiostro fresco: almeno una appartiene a un Traditore.',
+          effectLabel: `Cerchio ristretto a ${trio.length} nomi`,
+          effectType: 'ANONYMOUS_DOSSIER',
+          revealedClueText:
+            trio.length >= 2
+              ? `Registro della Torre: almeno un Traditore si nasconde tra ${trio.join(', ')}.`
+              : undefined,
+        };
+      },
+    },
+    {
+      title: 'Tregua Apparente',
+      build: () => {
+        for (const a of alive) {
+          for (const b of alive) {
+            if (a.id !== b.id) {
+              state.relationalDb.trust[a.id][b.id] = clamp(
+                (state.relationalDb.trust[a.id]?.[b.id] ?? 0) + 4,
+                -100,
+                100
+              );
+            }
+          }
+        }
+        return {
+          id: makeId('evt'),
+          round: state.round,
+          title: 'Tregua Apparente',
+          description:
+            'Un brindisi distende gli animi prima della tempesta: la fiducia cresce, rendendo i tradimenti futuri più letali.',
+          effectLabel: 'Fiducia +4% · Colpi di scena imminenti',
+          effectType: 'OATH_OF_TRUST',
+        };
+      },
+    },
   ];
 
-  const idx = (state.round + Math.floor(nextRandom(state) * pool.length)) % pool.length;
-  return pool[idx]();
+  const freshPool = pool.filter((item) => !usedTitles.has(item.title));
+  const activePool = freshPool.length > 0 ? freshPool : pool;
+  const idx = (state.round + Math.floor(nextRandom(state) * activePool.length)) % activePool.length;
+  const chosen = activePool[idx];
+  state.usedEventTitles = [...(state.usedEventTitles ?? []), chosen.title];
+  return chosen.build();
 }
 
 export function startMatch(
@@ -406,9 +698,9 @@ export function startMatch(
   const total = state.players.length;
   const numTraitors =
     state.tactics.traitorCount === 'AUTO'
-      ? total >= 9
+      ? total >= 11
         ? 3
-        : total >= 6
+        : total >= 7
           ? 2
           : 1
       : Math.min(Math.max(1, Math.floor(total / 3)), state.tactics.traitorCount);
@@ -444,6 +736,16 @@ export function startMatch(
   state.round = 1;
   state.prizePot = 0;
   state.maxPrizePot = total * 6000;
+  const arcDef = selectStoryArc(state.seed + state.rngStep);
+  state.storyArc = {
+    id: arcDef.id,
+    title: arcDef.title,
+    subtitle: arcDef.subtitle,
+    locationLabel: arcDef.locationLabel,
+    openingHook: arcDef.openingHook,
+  };
+  state.usedEventTitles = [];
+  state.usedMiniGameKeys = [];
   state.relationalDb = createRelationalDb(state.players, state);
   state.chat = [];
   state.chronicle = [];
@@ -473,17 +775,17 @@ export function startMatch(
 
   addChronicle(
     state,
-    'Le porte del Castello si chiudono',
-    `${total} ospiti siedono alla Tavola Rotonda. Nell'ombra si celano ${numTraitors} ${
+    `Stagione: ${arcDef.title}`,
+    `${arcDef.openingHook} ${total} ospiti siedono alla Tavola Rotonda di ${arcDef.locationLabel}: nell'ombra si celano ${numTraitors} ${
       numTraitors === 1 ? 'Traditore' : 'Traditori'
-    }. Controllate il vostro ruolo in segreto.`,
+    }.`,
     'gold'
   );
   addSystemChat(
     state,
-    `Benvenuti al Castello. ${numTraitors} ${
+    `Benvenuti a "${arcDef.title}" (${arcDef.locationLabel}). ${arcDef.openingHook} ${numTraitors} ${
       numTraitors === 1 ? 'Traditore è stato scelto' : 'Traditori sono stati scelti'
-    } in segreto. Confermate la lettura del vostro ruolo sul telefono.`
+    } in segreto. Confermate il vostro ruolo sul telefono.`
   );
 
   state.updatedAt = Date.now();
@@ -508,8 +810,16 @@ function checkWinCondition(state: RoomGameState): boolean {
 
   if (traitors.length >= faithful.length) {
     state.winner = 'TRAITOR';
-    const names = traitors.map((t) => t.name).join(' e ');
-    state.winReason = `I Traditori (${names}) hanno raggiunto la parità numerica al Castello e conquistano l'intero montepremi di €${state.prizePot.toLocaleString('it-IT')}.`;
+    const potText = `€${state.prizePot.toLocaleString('it-IT')}`;
+    if (traitors.length === 1) {
+      const t = traitors[0];
+      const p = getPronouns(t.name);
+      const art = p.subj === 'lei' ? 'La Traditrice' : 'Il Traditore';
+      state.winReason = `${art} (${t.name}) ha raggiunto la parità numerica al Castello e conquista l'intero montepremi di ${potText}.`;
+    } else {
+      const names = traitors.map((t) => t.name).join(' e ');
+      state.winReason = `I Traditori (${names}) hanno raggiunto la parità numerica al Castello e conquistano l'intero montepremi di ${potText}.`;
+    }
     state.phase = 'GAME_OVER';
     state.phaseEndsAt = null;
     for (const p of state.players) p.roleRevealedPublicly = true;
@@ -532,8 +842,9 @@ function enterMissionPhase(state: RoomGameState) {
   const eventNote = state.activeEvent
     ? ` Evento attivo: ${state.activeEvent.title} (${state.activeEvent.effectLabel}).`
     : '';
+  const missionTitle = getThemedMissionTitle(state);
   const gmMiss = composeGmNarrative(state, {type: 'MISSION_OPEN', eventNote});
-  addChronicle(state, `Giorno ${state.round} — Prova del Tesoro`, gmMiss.chronicle, 'gold');
+  addChronicle(state, `Giorno ${state.round} — ${missionTitle}`, gmMiss.chronicle, 'gold');
   addSystemChat(state, gmMiss.chat);
   if (state.activeEvent?.revealedClueText) {
     addSystemChat(state, state.activeEvent.revealedClueText);
@@ -656,11 +967,41 @@ function resolveMiniGamePhase(state: RoomGameState) {
         p.hasShield = true;
       } else if (challenge.rewardType === 'SPY_PERK') {
         p.hasSpyPerk = true;
+      } else if (challenge.rewardType === 'SECRET_DOSSIER') {
+        state.relationalDb.credibility[p.id] = clamp(
+          (state.relationalDb.credibility[p.id] ?? 0) + 10,
+          -100,
+          100
+        );
+        // If a human won SECRET_DOSSIER, add a verified behavioral hint to activeEvent
+        if (!p.isBot) {
+          const aliveTraitors = alive.filter((t) => t.role === 'TRAITOR' && t.id !== p.id);
+          const aliveFaithfuls = alive.filter((f) => f.role === 'FAITHFUL' && f.id !== p.id);
+          if (aliveTraitors.length > 0 && aliveFaithfuls.length > 0) {
+            const tSample = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
+            const fSample = aliveFaithfuls[Math.floor(nextRandom(state) * aliveFaithfuls.length)];
+            const ordered = nextRandom(state) > 0.5 ? [tSample.name, fSample.name] : [fSample.name, tSample.name];
+            const clueText = `Dossier della Sfida: almeno uno tra ${ordered[0]} e ${ordered[1]} appartiene alla Torre dei Traditori.`;
+            addChronicle(state, 'Premio Dossier Segreto', clueText, 'gold');
+            addSystemChat(state, clueText);
+          }
+        }
       }
     } else {
       losers.push(p);
       if (challenge.malusType === 'HEAT_SPIKE') {
         state.relationalDb.heat[p.id] = (state.relationalDb.heat[p.id] ?? 0) + 18;
+      } else if (challenge.malusType === 'PUBLIC_ACCUSATION') {
+        state.relationalDb.heat[p.id] = (state.relationalDb.heat[p.id] ?? 0) + 14;
+        for (const obs of alive) {
+          if (obs.id !== p.id && obs.isBot) {
+            state.relationalDb.suspicion[obs.id][p.id] = clamp(
+              (state.relationalDb.suspicion[obs.id]?.[p.id] ?? 25) + 10,
+              0,
+              100
+            );
+          }
+        }
       }
     }
   }
@@ -786,8 +1127,9 @@ function resolveBanishmentVotePhase(state: RoomGameState) {
     }
   }
 
-  // Handle tie according to customizable group tactics
+  // Handle tie according to customizable group tactics (in endgame, repeated ties resolve via suspicion to prevent infinite Fire-of-Truth loops)
   let banishedId: string | null = null;
+  const inEndgame = alive.length <= state.tactics.endgameThreshold;
   if (topIds.length > 1) {
     if (state.tactics.tieBreaker === 'RUNOFF' && !state.runoffCandidates) {
       const names = topIds
@@ -802,11 +1144,20 @@ function resolveBanishmentVotePhase(state: RoomGameState) {
       );
       enterBanishmentVotePhase(state, topIds);
       return;
-    } else if (state.tactics.tieBreaker === 'HIGHEST_SUSPICION') {
+    } else if (state.tactics.tieBreaker === 'HIGHEST_SUSPICION' || inEndgame) {
       // Break tie deterministically via relational DB group suspicion
       const scored = topIds.map((id) => ({id, score: computeGroupSuspicionFor(state, id)}));
       scored.sort((a, b) => b.score - a.score);
       banishedId = scored[0].id;
+      if (inEndgame && state.tactics.tieBreaker !== 'HIGHEST_SUSPICION') {
+        const chosenName = state.players.find((p) => p.id === banishedId)?.name ?? 'un finalista';
+        addChronicle(
+          state,
+          'Spareggio del Fuoco Finale',
+          `In fase finale la parità non consente rinvii: l’indice di sospetto accumulato dal tavolo rompe lo stallo e indica ${chosenName}.`,
+          'gold'
+        );
+      }
     } else {
       banishedId = null;
     }
@@ -918,7 +1269,7 @@ function enterNightConclavePhase(state: RoomGameState) {
         speakerName: humanTraitor?.name ?? 'compagni',
         scenario: 'TRAITOR_SUGGEST_KILL',
         target: targetPlayer,
-        evidencePolarity: 'NEUTRAL',
+        evidencePolarity: 'TRAITOR_TOWER',
         closingTone: 'TRAITOR_PLAN',
       }),
       targetId: targetPlayer?.id,
@@ -934,6 +1285,17 @@ function resolveNightConclavePhase(state: RoomGameState) {
 
   const canRecruit =
     state.tactics.recruitmentEnabled && aliveTraitors.length === 1 && aliveFaithful.length >= 2;
+
+  // If the sole surviving Traitor is a bot, let them strategically recruit at most once per match
+  const soleTraitor = aliveTraitors.length === 1 ? aliveTraitors[0] : null;
+  if (canRecruit && soleTraitor?.isBot) {
+    const alreadyRecruited = state.players.some((p) => p.wasRecruited);
+    const soleTraits = ARCHETYPES[soleTraitor.archetype ?? 'ANALYST'];
+    const recruitChance = soleTraits.deception >= 75 ? 0.42 : 0.26;
+    const wantsRecruit = !alreadyRecruited && alive.length >= 5 && nextRandom(state) < recruitChance;
+    state.nightTraitorMode = wantsRecruit ? 'RECRUIT' : 'MURDER';
+  }
+
   const effectiveMode = canRecruit && state.nightTraitorMode === 'RECRUIT' ? 'RECRUIT' : 'MURDER';
 
   // Bots choose night targets
@@ -988,6 +1350,7 @@ function resolveNightConclavePhase(state: RoomGameState) {
       target.eliminatedRound = state.round;
       target.roleRevealedPublicly = true;
       murderedId = target.id;
+      applyNightMurderToDb(state, target.id);
       const gmMur = composeGmNarrative(state, {type: 'BREAKFAST_MURDER', victimName: target.name});
       addChronicle(
         state,
@@ -1068,8 +1431,15 @@ function resolveFireOfTruthPhase(state: RoomGameState) {
 
   if (remainingTraitors.length > 0) {
     state.winner = 'TRAITOR';
-    const names = remainingTraitors.map((t) => t.name).join(' e ');
-    state.winReason = `Al Fuoco della Verità i finalisti hanno scelto di fermarsi, ma ${names} erano Traditori! Rubano l'intero montepremi di €${state.prizePot.toLocaleString('it-IT')}.`;
+    const potText = `€${state.prizePot.toLocaleString('it-IT')}`;
+    if (remainingTraitors.length === 1) {
+      const t = remainingTraitors[0];
+      const p = getPronouns(t.name);
+      state.winReason = `Al Fuoco della Verità i finalisti hanno scelto di fermarsi, ma ${t.name} era ${p.eTraditore}! Ruba l'intero montepremi di ${potText}.`;
+    } else {
+      const names = remainingTraitors.map((t) => t.name).join(' e ');
+      state.winReason = `Al Fuoco della Verità i finalisti hanno scelto di fermarsi, ma ${names} erano Traditori! Rubano l'intero montepremi di ${potText}.`;
+    }
     addChronicle(state, 'Inganno Finale — Vincono i Traditori', state.winReason, 'danger');
   } else {
     state.winner = 'FAITHFUL';
@@ -1115,7 +1485,11 @@ export function submitPlayerAction(
   }
 
   if (!player.alive && state.phase !== 'ROLE_REVEAL') {
-    if (action.type === 'CONFIRM_READY' || action.type === 'FORCE_ADVANCE') {
+    if (
+      action.type === 'CONFIRM_READY' ||
+      action.type === 'FORCE_ADVANCE' ||
+      state.mode === 'SOLO_OFFLINE'
+    ) {
       forceAdvancePhase(state);
       state.updatedAt = Date.now();
       return {advanced: state.phase !== prevPhase, phaseChangedTo: state.phase};
@@ -1546,6 +1920,10 @@ export function projectStateForPlayer(state: RoomGameState, viewerId: string): C
     }
   }
 
+  if (state.players.some((p) => !p.avatarId)) {
+    assignResidualBotAvatars(state);
+  }
+
   const players: ProjectedPlayer[] = state.players.map((p) => {
     const canSeeRole =
       state.phase === 'GAME_OVER' ||
@@ -1558,6 +1936,7 @@ export function projectStateForPlayer(state: RoomGameState, viewerId: string): C
       name: p.name,
       initials: p.initials,
       accentHex: p.accentHex,
+      avatarId: p.avatarId,
       isBot: p.isBot,
       isHost: p.isHost,
       connected: p.connected,
@@ -1642,6 +2021,7 @@ export function projectStateForPlayer(state: RoomGameState, viewerId: string): C
     chat: visibleChat,
     whispers: visibleWhispers,
     chronicle: state.chronicle,
+    storyArc: state.storyArc,
     activeEvent: state.activeEvent,
     runoffCandidates: state.runoffCandidates,
     canRecruitTonight,

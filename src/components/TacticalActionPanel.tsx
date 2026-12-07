@@ -1,12 +1,16 @@
 import React, {useEffect, useState} from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
+  Ear,
   Eye,
   EyeOff,
   FastForward,
   Flame,
   Lock,
+  MessageSquare,
   Moon,
   RotateCcw,
   Shield,
@@ -16,7 +20,9 @@ import {
 } from 'lucide-react';
 import {ARCHETYPES} from '../engine/personalities.ts';
 import type {ClientGameView, FireChoice, MissionStance} from '../engine/types.ts';
+import type {ChatChannel} from './ChatPanel.tsx';
 import {MiniGameChallengeView} from './MiniGameChallengeView.tsx';
+import {PlayerAvatar} from './PlayerAvatar.tsx';
 
 interface TacticalActionPanelProps {
   view: ClientGameView;
@@ -31,8 +37,16 @@ interface TacticalActionPanelProps {
       | {type: 'FORCE_ADVANCE'}
   ) => void;
   onRestartToLobby: () => void;
-  onSwitchToChat?: () => void;
+  onSwitchToChat?: (channel?: ChatChannel, partnerId?: string) => void;
 }
+
+const COMPACT_ROSTER_PHASES = new Set<ClientGameView['phase']>([
+  'MISSION',
+  'MINI_GAME',
+  'BANISHMENT_VOTE',
+  'NIGHT_CONCLAVE',
+  'FIRE_OF_TRUTH',
+]);
 
 export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
   view,
@@ -45,17 +59,21 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
   const [selectedTarget, setSelectedTarget] = useState<string>('');
   const [nightMode, setNightMode] = useState<'MURDER' | 'RECRUIT'>('MURDER');
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [mobileRosterOpen, setMobileRosterOpen] = useState<boolean>(
+    !COMPACT_ROSTER_PHASES.has(view.phase)
+  );
 
   const me = view.players.find((p) => p.id === view.meId);
   const isHost = Boolean(me?.isHost);
   const isAlive = Boolean(me?.alive);
   const isTraitor = view.myRole === 'TRAITOR';
 
-  // Reset local selection when phase changes
+  // Reset local selection & smart-collapse roster on active decision phases on mobile
   useEffect(() => {
     setSelectedTarget('');
     setShowLockedChoice(false);
     setNightMode('MURDER');
+    setMobileRosterOpen(!COMPACT_ROSTER_PHASES.has(view.phase));
     if (view.phase !== 'ROLE_REVEAL') {
       setRoleRevealed(false);
     }
@@ -95,19 +113,19 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
     : alivePlayers.filter((p) => p.id !== view.meId);
 
   return (
-    <div className="space-y-4">
-      {/* Privacy Role Veil Strip — always hidden by default on phone */}
-      <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
-        <div className="flex items-center justify-between gap-3">
+    <div className="space-y-3 sm:space-y-4">
+      {/* Privacy Role Veil Strip — compact 1-row bar on mobile, hidden by default */}
+      <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3 sm:p-4">
+        <div className="flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
-            <p className="text-xs text-[#8E949E]">
+            <p className="text-[11px] sm:text-xs text-[#8E949E] truncate">
               Identità privata · {isAlive ? 'In gioco' : 'Eliminato'}
               {view.myHasShield ? ' · Scudo attivo' : ''}
             </p>
             {roleRevealed ? (
-              <div className="mt-1">
+              <div className="mt-0.5 sm:mt-1">
                 <p
-                  className={`font-display text-lg font-semibold ${
+                  className={`font-display text-base sm:text-lg font-semibold ${
                     isTraitor ? 'text-[#F09A9A]' : 'text-[#8FD1AE]'
                   }`}
                 >
@@ -115,14 +133,14 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                 </p>
                 {isTraitor && fellowNames.length > 0 && (
                   <p className="text-xs text-[#C4C7CE] mt-0.5">
-                    Complici tra i Traditori: <strong className="text-white">{fellowNames.join(', ')}</strong>
+                    Complici: <strong className="text-white">{fellowNames.join(', ')}</strong>
                   </p>
                 )}
               </div>
             ) : (
-              <p className="mt-1 text-sm text-[#C4C7CE] flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-[#C9A45C]" />
-                <span>Schermo velato per la privacy</span>
+              <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-[#C4C7CE] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#C9A45C] shrink-0" />
+                <span className="truncate">Schermo velato per la privacy</span>
               </p>
             )}
           </div>
@@ -130,22 +148,26 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <button
             type="button"
             onClick={() => setRoleRevealed((r) => !r)}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-white/12 bg-[#1D2128] text-xs font-medium text-[#F4F3EE] hover:bg-[#262B34] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-white/12 bg-[#1D2128] text-xs font-medium text-[#F4F3EE] hover:bg-[#262B34] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {roleRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4 text-[#C9A45C]" />}
-            <span>{roleRevealed ? 'Nascondi' : 'Rivela Ruolo'}</span>
+            <span>{roleRevealed ? 'Nascondi' : 'Rivela'}</span>
           </button>
         </div>
       </div>
 
       {/* Active GM Procedural Event Banner */}
       {view.activeEvent && view.phase !== 'GAME_OVER' && (
-        <div className="rounded-2xl border border-[#C9A45C]/30 bg-[#17191D] p-4">
+        <div className="rounded-2xl border border-[#C9A45C]/30 bg-[#17191D] p-3 sm:p-4">
           <div className="flex items-baseline justify-between gap-2">
-            <p className="text-xs font-medium text-[#C9A45C]">Evento Game Master</p>
-            <span className="text-xs font-mono text-[#E9D39D]">{view.activeEvent.effectLabel}</span>
+            <p className="text-[11px] sm:text-xs font-medium text-[#C9A45C]">Evento Game Master</p>
+            <span className="text-[11px] sm:text-xs font-mono text-[#E9D39D] shrink-0">
+              {view.activeEvent.effectLabel}
+            </span>
           </div>
-          <h3 className="mt-1 text-sm font-semibold text-[#F4F3EE]">{view.activeEvent.title}</h3>
+          <h3 className="mt-0.5 sm:mt-1 text-sm font-semibold text-[#F4F3EE]">
+            {view.activeEvent.title}
+          </h3>
           <p className="mt-1 text-xs text-[#A2A7B0] leading-relaxed">
             {view.activeEvent.description}
           </p>
@@ -158,14 +180,14 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
       )}
 
       {/* Main Phase Tactical Card */}
-      <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-5">
+      <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-5">
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/8">
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-[#C9A45C] font-medium">
               Giorno {view.round}
               {view.mode === 'MULTIPLAYER' ? ` · ${actedHumans}/${aliveHumans.length} pronti` : ''}
             </p>
-            <h2 className="mt-0.5 font-display text-lg font-semibold text-[#F4F3EE]">
+            <h2 className="mt-0.5 font-display text-lg font-semibold text-[#F4F3EE] truncate">
               {phaseTitle(view.phase)}
             </h2>
           </div>
@@ -181,7 +203,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                 type="button"
                 onClick={() => onAction({type: 'FORCE_ADVANCE'})}
                 title="Forza passaggio fase (Host)"
-                className="min-h-[38px] px-2.5 rounded-lg border border-white/12 text-xs text-[#A2A7B0] hover:text-white hover:bg-white/5 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="min-h-[40px] px-2.5 rounded-lg border border-white/12 text-xs text-[#A2A7B0] hover:text-white hover:bg-white/5 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
               >
                 <FastForward className="w-3.5 h-3.5" />
                 <span>Avanza</span>
@@ -192,10 +214,10 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 1: ROLE_REVEAL */}
         {view.phase === 'ROLE_REVEAL' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             <p className="text-sm text-[#C4C7CE] leading-relaxed">
               Assicurati che nessuno stia guardando il tuo telefono, poi tocca{' '}
-              <strong className="text-white">Rivela Ruolo</strong> qui sopra. Quando sei pronto,
+              <strong className="text-white">Rivela</strong> qui sopra. Quando sei pronto,
               conferma per iniziare la prima Prova del Tesoro.
             </p>
             {view.myCurrentAction ? (
@@ -207,7 +229,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                   setRoleRevealed(false);
                   onAction({type: 'CONFIRM_READY'});
                 }}
-                className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer"
               >
                 Ho memorizzato il mio ruolo
               </button>
@@ -217,9 +239,12 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 2: MISSION */}
         {view.phase === 'MISSION' && (
-          <div className="mt-4 space-y-3">
+          <div className="mt-3.5 sm:mt-4 space-y-3">
             {!isAlive ? (
-              <SpectatorNotice />
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
             ) : view.myCurrentAction ? (
               <LockedConfirmation
                 label="Mossa della Prova inviata in segreto."
@@ -233,14 +258,14 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               />
             ) : (
               <>
-                <p className="text-sm text-[#A2A7B0]">
+                <p className="text-xs sm:text-sm text-[#A2A7B0]">
                   Scegli la tua condotta segreta nella prova di oggi. Nessuno vedrà la tua scelta.
                 </p>
                 <div className="grid grid-cols-1 gap-2.5">
                   <button
                     type="button"
                     onClick={() => onAction({type: 'MISSION_STANCE', stance: 'CONTRIBUTE'})}
-                    className="min-h-[60px] p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#4DA37A]/60 hover:bg-[#161B1F] text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    className="min-h-[60px] p-3.5 sm:p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#4DA37A]/60 hover:bg-[#161B1F] active:scale-[0.99] text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div>
                       <p className="text-sm font-semibold text-[#F4F3EE]">Contribuisci al Tesoro</p>
@@ -255,7 +280,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onAction({type: 'MISSION_STANCE', stance: 'SEEK_SHIELD'})}
-                      className="min-h-[60px] p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#C9A45C]/60 hover:bg-[#161B1F] text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                      className="min-h-[60px] p-3.5 sm:p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#C9A45C]/60 hover:bg-[#161B1F] active:scale-[0.99] text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div>
                         <p className="text-sm font-semibold text-[#F4F3EE]">Cerca lo Scudo</p>
@@ -270,7 +295,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onAction({type: 'MISSION_STANCE', stance: 'SABOTAGE'})}
-                    className="min-h-[60px] p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#C94A4A]/60 hover:bg-[#161B1F] text-left transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    className="min-h-[60px] p-3.5 sm:p-4 rounded-xl border border-white/10 bg-[#101316] hover:border-[#C94A4A]/60 hover:bg-[#161B1F] active:scale-[0.99] text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div>
                       <p className="text-sm font-semibold text-[#F4F3EE]">Sabota e Depista</p>
@@ -288,14 +313,17 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 2B: MINI_GAME CHALLENGE */}
         {view.phase === 'MINI_GAME' && (
-          <div className="mt-4">
+          <div className="mt-3 sm:mt-4">
             {!isAlive ? (
               <div className="space-y-3">
-                <SpectatorNotice />
+                <SpectatorNotice
+                  canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                  onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+                />
                 <button
                   type="button"
                   onClick={() => onAction({type: 'CONFIRM_READY'})}
-                  className="w-full min-h-[46px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] cursor-pointer"
+                  className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] cursor-pointer"
                 >
                   Avanza alla Tavola Rotonda (Spettatore)
                 </button>
@@ -317,31 +345,46 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 3: ROUND_TABLE */}
         {view.phase === 'ROUND_TABLE' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             <p className="text-sm text-[#C4C7CE] leading-relaxed">
               È il momento del confronto. Usa la chat per discutere gli esiti della prova, lanciare{' '}
               <strong className="text-white">Accuse</strong>, <strong className="text-white">Difese</strong> o{' '}
               <strong className="text-white">Alleanze</strong> e osservare le reazioni dei PNG.
             </p>
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="space-y-2.5">
               {onSwitchToChat && (
-                <button
-                  type="button"
-                  onClick={onSwitchToChat}
-                  className="lg:hidden min-h-[46px] px-4 rounded-xl border border-white/15 bg-[#1D2128] text-sm font-medium text-white cursor-pointer"
-                >
-                  Apri Chat Tavola Rotonda
-                </button>
+                <div className="lg:hidden grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSwitchToChat('PUBLIC')}
+                    className="min-h-[48px] px-3 rounded-xl border border-white/15 bg-[#1D2128] text-xs sm:text-sm font-medium text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-4 h-4 text-[#C9A45C] shrink-0" />
+                    <span>Chat Tavola</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchToChat('WHISPERS')}
+                    className="min-h-[48px] px-3 rounded-xl border border-[#A874D4]/35 bg-[#251A2E]/60 text-xs sm:text-sm font-medium text-[#E6D4F4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Ear className="w-4 h-4 text-[#C397EB] shrink-0" />
+                    <span>Sussurri 1-a-1</span>
+                  </button>
+                </div>
               )}
+
               {!isAlive ? (
-                <SpectatorNotice />
+                <SpectatorNotice
+                  canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                  onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+                />
               ) : view.myCurrentAction ? (
                 <LockedConfirmation label="Pronto al voto — in attesa degli altri giocatori." />
               ) : (
                 <button
                   type="button"
                   onClick={() => onAction({type: 'CONFIRM_READY'})}
-                  className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+                  className="w-full min-h-[50px] px-5 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer"
                 >
                   Passa alla Votazione di Esilio
                 </button>
@@ -350,11 +393,14 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           </div>
         )}
 
-        {/* PHASE 4: BANISHMENT_VOTE */}
+        {/* PHASE 4: BANISHMENT_VOTE — compact 2-col thumb grid on phones */}
         {view.phase === 'BANISHMENT_VOTE' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             {!isAlive ? (
-              <SpectatorNotice />
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
             ) : view.myCurrentAction ? (
               <LockedConfirmation
                 label="Voto segreto depositato sulla lavagna."
@@ -366,12 +412,12 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               />
             ) : (
               <>
-                <p className="text-sm text-[#A2A7B0]">
+                <p className="text-xs sm:text-sm text-[#A2A7B0]">
                   {view.runoffCandidates
                     ? 'Ballottaggio decisivo: seleziona chi mandare in esilio tra i giocatori in parità.'
                     : 'Seleziona in segreto il giocatore che sospetti sia un Traditore.'}
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {voteCandidates.map((p) => {
                     const selected = selectedTarget === p.id;
                     const susp = view.dossier.groupSuspicionIndex[p.id] ?? 0;
@@ -380,22 +426,23 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => setSelectedTarget(p.id)}
-                        className={`min-h-[54px] px-3.5 py-2.5 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        className={`min-h-[54px] px-2 sm:px-3.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 sm:gap-2 cursor-pointer ${
                           selected
-                            ? 'border-[#C94A4A] bg-[#C94A4A]/15 text-white'
+                            ? 'border-[#C94A4A] bg-[#C94A4A]/18 text-white'
                             : 'border-white/10 bg-[#101316] text-[#ECECE8] hover:border-white/25'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold text-[#0E1012] shrink-0"
-                            style={{backgroundColor: p.accentHex}}
-                          >
-                            {p.initials}
-                          </span>
-                          <span className="text-sm font-medium truncate">{p.name}</span>
+                        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                          <PlayerAvatar
+                            avatarId={p.avatarId}
+                            initials={p.initials}
+                            accentHex={p.accentHex}
+                            name={p.name}
+                            size="sm"
+                          />
+                          <span className="text-xs sm:text-sm font-medium truncate">{p.name}</span>
                         </div>
-                        <span className="font-mono text-xs text-[#8E949E] tabular-nums shrink-0">
+                        <span className="font-mono text-[11px] sm:text-xs text-[#8E949E] tabular-nums shrink-0">
                           {susp}%
                         </span>
                       </button>
@@ -410,7 +457,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                       onAction({type: 'BANISHMENT_VOTE', targetId: selectedTarget});
                     }
                   }}
-                  className="w-full min-h-[48px] rounded-xl bg-[#C94A4A] text-white font-semibold text-sm hover:bg-[#D65858] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  className="w-full min-h-[50px] rounded-xl bg-[#C94A4A] text-white font-semibold text-sm hover:bg-[#D65858] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
                 >
                   {selectedTarget
                     ? `Conferma voto segreto su ${nameOf(selectedTarget)}`
@@ -423,7 +470,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 5: BANISHMENT_REVEAL */}
         {view.phase === 'BANISHMENT_REVEAL' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-4">
             {view.lastResolution?.banishedPlayerId ? (
               <div className="rounded-xl border border-white/10 bg-[#101316] p-4">
                 <p className="text-xs text-[#8E949E]">Giocatore esiliato</p>
@@ -464,7 +511,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                         key={targetId}
                         className="py-2.5 flex items-baseline justify-between gap-3 text-xs"
                       >
-                        <span className="font-medium text-[#F4F3EE]">
+                        <span className="font-medium text-[#F4F3EE] shrink-0">
                           {nameOf(targetId)}{' '}
                           <span className="font-mono text-[#E9D39D] tabular-nums">
                             ({voters.length})
@@ -479,11 +526,16 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               </div>
             )}
 
-            {isAlive && !view.myCurrentAction ? (
+            {!isAlive ? (
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
+            ) : !view.myCurrentAction ? (
               <button
                 type="button"
                 onClick={() => onAction({type: 'CONFIRM_READY'})}
-                className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
               >
                 Prosegui verso la Notte
               </button>
@@ -493,11 +545,14 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           </div>
         )}
 
-        {/* PHASE 6: NIGHT_CONCLAVE */}
+        {/* PHASE 6: NIGHT_CONCLAVE — 2-col thumb grid + 1-tap Traitor Tower chat button */}
         {view.phase === 'NIGHT_CONCLAVE' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             {!isAlive ? (
-              <SpectatorNotice />
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
             ) : view.myCurrentAction ? (
               <LockedConfirmation
                 label={
@@ -508,12 +563,23 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               />
             ) : isTraitor ? (
               <>
-                <div className="flex items-start gap-2.5 text-sm text-[#C4C7CE]">
-                  <Moon className="w-4 h-4 text-[#C94A4A] mt-0.5 shrink-0" />
-                  <p>
-                    Torre dei Traditori: scegli il Leale da eliminare questa notte. Puoi anche
-                    coordinarti nella scheda <strong className="text-white">Traditori</strong> della chat.
-                  </p>
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2 text-xs sm:text-sm text-[#C4C7CE]">
+                    <Moon className="w-4 h-4 text-[#C94A4A] mt-0.5 shrink-0" />
+                    <p>
+                      Torre dei Traditori: scegli il Leale da eliminare questa notte.
+                    </p>
+                  </div>
+                  {onSwitchToChat && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchToChat('TRAITORS')}
+                      className="min-h-[40px] px-2.5 rounded-xl border border-[#C94A4A]/45 bg-[#C94A4A]/15 text-[#FAD4D4] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>Chat Torre</span>
+                    </button>
+                  )}
                 </div>
 
                 {view.canRecruitTonight && (
@@ -521,31 +587,31 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setNightMode('MURDER')}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                         nightMode === 'MURDER'
                           ? 'border-[#C94A4A] bg-[#C94A4A]/16 text-white'
                           : 'border-white/10 bg-[#101316] text-[#A2A7B0]'
                       }`}
                     >
-                      <Skull className="w-4 h-4" />
+                      <Skull className="w-4 h-4 shrink-0" />
                       <span>Elimina Leale</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setNightMode('RECRUIT')}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                         nightMode === 'RECRUIT'
                           ? 'border-[#C9A45C] bg-[#C9A45C]/16 text-[#E9D39D]'
                           : 'border-white/10 bg-[#101316] text-[#A2A7B0]'
                       }`}
                     >
-                      <UserPlus className="w-4 h-4" />
-                      <span>Recluta Traditore</span>
+                      <UserPlus className="w-4 h-4 shrink-0" />
+                      <span>Recluta</span>
                     </button>
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {nightTargets.map((p) => {
                     const selected = selectedTarget === p.id;
                     return (
@@ -553,15 +619,24 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => setSelectedTarget(p.id)}
-                        className={`min-h-[52px] px-3.5 py-2.5 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        className={`min-h-[52px] px-2.5 sm:px-3.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 cursor-pointer ${
                           selected
                             ? 'border-[#C94A4A] bg-[#C94A4A]/18 text-white'
                             : 'border-white/10 bg-[#101316] text-[#ECECE8] hover:border-white/25'
                         }`}
                       >
-                        <span className="text-sm font-medium truncate">{p.name}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PlayerAvatar
+                            avatarId={p.avatarId}
+                            initials={p.initials}
+                            accentHex={p.accentHex}
+                            name={p.name}
+                            size="sm"
+                          />
+                          <span className="text-xs sm:text-sm font-medium truncate">{p.name}</span>
+                        </div>
                         {p.publicShieldVisible && (
-                          <span className="text-xs text-[#4DA37A] whitespace-nowrap">Scudo</span>
+                          <Shield className="w-3.5 h-3.5 text-[#4DA37A] shrink-0" aria-label="Scudo" />
                         )}
                       </button>
                     );
@@ -580,7 +655,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                       });
                     }
                   }}
-                  className="w-full min-h-[48px] rounded-xl bg-[#C94A4A] text-white font-semibold text-sm hover:bg-[#D65858] disabled:opacity-40 transition-colors cursor-pointer"
+                  className="w-full min-h-[50px] rounded-xl bg-[#C94A4A] text-white font-semibold text-sm hover:bg-[#D65858] active:scale-[0.99] disabled:opacity-40 transition-all cursor-pointer"
                 >
                   {selectedTarget
                     ? nightMode === 'RECRUIT'
@@ -591,15 +666,15 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               </>
             ) : (
               <>
-                <div className="flex items-start gap-2.5 text-sm text-[#C4C7CE]">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#C4C7CE]">
                   <Moon className="w-4 h-4 text-[#C9A45C] mt-0.5 shrink-0" />
                   <p>
-                    Valutazione Notturna privata: annota nel tuo dossier chi ritieni il sospettato
-                    principale. Mentre tutti usano il telefono, nessuno può distinguere i Traditori.
+                    Valutazione Notturna privata: annota nel dossier chi sospetti di più mentre tutti
+                    usano il telefono.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {nightTargets.map((p) => {
                     const selected = selectedTarget === p.id;
                     return (
@@ -607,14 +682,23 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => setSelectedTarget(p.id)}
-                        className={`min-h-[52px] px-3.5 py-2.5 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        className={`min-h-[52px] px-2.5 sm:px-3.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 cursor-pointer ${
                           selected
                             ? 'border-[#C9A45C] bg-[#C9A45C]/15 text-white'
                             : 'border-white/10 bg-[#101316] text-[#ECECE8] hover:border-white/25'
                         }`}
                       >
-                        <span className="text-sm font-medium truncate">{p.name}</span>
-                        <span className="font-mono text-xs text-[#8E949E] tabular-nums">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PlayerAvatar
+                            avatarId={p.avatarId}
+                            initials={p.initials}
+                            accentHex={p.accentHex}
+                            name={p.name}
+                            size="sm"
+                          />
+                          <span className="text-xs sm:text-sm font-medium truncate">{p.name}</span>
+                        </div>
+                        <span className="font-mono text-[11px] sm:text-xs text-[#8E949E] tabular-nums shrink-0">
                           {view.dossier.mySuspicionMap[p.id] ?? 25}%
                         </span>
                       </button>
@@ -630,7 +714,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                       onAction({type: 'NIGHT_ACTION', targetId: selectedTarget});
                     }
                   }}
-                  className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] disabled:opacity-40 transition-colors cursor-pointer"
+                  className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] active:scale-[0.99] disabled:opacity-40 transition-all cursor-pointer"
                 >
                   {selectedTarget
                     ? `Segna ${nameOf(selectedTarget)} nel Dossier`
@@ -643,7 +727,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 7: BREAKFAST_REVEAL */}
         {view.phase === 'BREAKFAST_REVEAL' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-4">
             <div className="rounded-xl border border-white/10 bg-[#101316] p-4">
               {view.lastResolution?.murderedPlayerId ? (
                 <>
@@ -678,11 +762,16 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               )}
             </div>
 
-            {isAlive && !view.myCurrentAction ? (
+            {!isAlive ? (
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
+            ) : !view.myCurrentAction ? (
               <button
                 type="button"
                 onClick={() => onAction({type: 'CONFIRM_READY'})}
-                className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
               >
                 Inizia il Giorno {view.round + 1}
               </button>
@@ -694,9 +783,12 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 8: FIRE_OF_TRUTH */}
         {view.phase === 'FIRE_OF_TRUTH' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-4">
             {!isAlive ? (
-              <SpectatorNotice />
+              <SpectatorNotice
+                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
+              />
             ) : view.myCurrentAction ? (
               <LockedConfirmation label="Sacchetto lanciato nel Fuoco della Verità. In attesa dei finalisti." />
             ) : (
@@ -710,7 +802,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                     esiliare ancora.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     onClick={() => onAction({type: 'FIRE_CHOICE', choice: 'END_GAME'})}
@@ -733,7 +825,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
         {/* PHASE 9: GAME_OVER */}
         {view.phase === 'GAME_OVER' && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-3.5 sm:mt-4 space-y-4">
             <div
               className={`rounded-xl border p-4 ${
                 view.winner === 'FAITHFUL'
@@ -752,7 +844,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               <button
                 type="button"
                 onClick={onRestartToLobby}
-                className="w-full min-h-[48px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#D6B46E] transition-colors cursor-pointer"
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#D6B46E] transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Nuova Partita in Lobby</span>
@@ -762,16 +854,34 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
         )}
       </div>
 
-      {/* Players Table Status Roster */}
-      <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
-        <div className="flex items-center justify-between pb-3 border-b border-white/8">
+      {/* Players Table Status Roster — collapsible on mobile during secret phases, always open on desktop */}
+      <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4">
+        <button
+          type="button"
+          onClick={() => setMobileRosterOpen((o) => !o)}
+          aria-expanded={mobileRosterOpen}
+          className="lg:pointer-events-none w-full min-h-[36px] flex items-center justify-between gap-2 text-left cursor-pointer lg:cursor-default"
+        >
           <h3 className="text-sm font-semibold text-[#F4F3EE]">Tavolo Giocatori</h3>
-          <span className="font-mono text-xs text-[#8E949E] tabular-nums">
-            {alivePlayers.length} attivi / {view.players.length}
-          </span>
-        </div>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-[#8E949E] tabular-nums">
+              {alivePlayers.length} attivi / {view.players.length}
+            </span>
+            <span className="lg:hidden text-[#8E949E]">
+              {mobileRosterOpen ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </span>
+          </div>
+        </button>
 
-        <ul className="divide-y divide-white/6 mt-1">
+        <ul
+          className={`${
+            mobileRosterOpen ? 'block' : 'hidden'
+          } lg:block divide-y divide-white/6 mt-2.5 pt-2 border-t border-white/8`}
+        >
           {view.players.map((p) => {
             const arch = p.archetype ? ARCHETYPES[p.archetype] : null;
             const roleText =
@@ -780,20 +890,25 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                 : p.visibleRole === 'FAITHFUL'
                   ? 'Leale'
                   : null;
+            const canWhisperRow =
+              isAlive && p.alive && p.id !== view.meId && view.phase !== 'GAME_OVER' && onSwitchToChat;
+
             return (
               <li
                 key={p.id}
-                className={`py-2.5 flex items-center justify-between gap-3 ${
+                className={`py-2 flex items-center justify-between gap-2.5 ${
                   !p.alive ? 'opacity-50' : ''
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-[#0E1012] shrink-0"
-                    style={{backgroundColor: p.alive ? p.accentHex : '#4B5058'}}
-                  >
-                    {p.initials}
-                  </div>
+                  <PlayerAvatar
+                    avatarId={p.avatarId}
+                    initials={p.initials}
+                    accentHex={p.accentHex}
+                    name={p.name}
+                    alive={p.alive}
+                    size="md"
+                  />
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#F4F3EE] truncate">
                       {p.name}
@@ -832,13 +947,24 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                 </div>
 
                 {p.alive && view.phase !== 'GAME_OVER' && (
-                  <div className="text-right shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {p.hasActedThisPhase ? (
                       <CheckCircle2 className="w-4 h-4 text-[#4DA37A]" aria-label="Scelta pronta" />
                     ) : (
                       <span className="font-mono text-[11px] text-[#7B818C] tabular-nums">
                         {view.dossier.groupSuspicionIndex[p.id] ?? 0}%
                       </span>
+                    )}
+                    {canWhisperRow && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchToChat('WHISPERS', p.id)}
+                        aria-label={`Sussurra a ${p.name}`}
+                        title={`Sussurra a ${p.name}`}
+                        className="min-h-[38px] min-w-[38px] rounded-lg border border-[#A874D4]/25 bg-[#241B2D]/70 text-[#C397EB] hover:bg-[#2E223A] flex items-center justify-center cursor-pointer"
+                      >
+                        <Ear className="w-3.5 h-3.5" />
+                      </button>
                     )}
                   </div>
                 )}
@@ -870,7 +996,7 @@ const LockedConfirmation: React.FC<{
         <button
           type="button"
           onClick={onToggleDetail}
-          className="text-xs font-medium text-[#E9D39D] hover:underline cursor-pointer"
+          className="min-h-[36px] px-2 text-xs font-medium text-[#E9D39D] hover:underline cursor-pointer"
         >
           {detailVisible ? 'Nascondi' : 'Mostra'}
         </button>
@@ -879,10 +1005,24 @@ const LockedConfirmation: React.FC<{
   </div>
 );
 
-const SpectatorNotice: React.FC = () => (
-  <div className="rounded-xl border border-white/10 bg-[#101316] p-4 text-sm text-[#A2A7B0]">
-    Sei stato eliminato dal Castello. Puoi seguire la partita e leggere la cronaca fino al verdetto
-    finale.
+const SpectatorNotice: React.FC<{canAdvance?: boolean; onAdvance?: () => void}> = ({
+  canAdvance,
+  onAdvance,
+}) => (
+  <div className="rounded-xl border border-white/10 bg-[#101316] p-4 space-y-3 text-sm text-[#A2A7B0]">
+    <p>
+      Sei stato eliminato dal Castello. Puoi seguire la partita e leggere la cronaca fino al
+      verdetto finale.
+    </p>
+    {canAdvance && onAdvance && (
+      <button
+        type="button"
+        onClick={onAdvance}
+        className="w-full min-h-[46px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+      >
+        Osserva fase successiva
+      </button>
+    )}
   </div>
 );
 

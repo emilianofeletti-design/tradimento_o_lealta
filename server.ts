@@ -14,6 +14,7 @@ import {
   projectStateForPlayer,
   startMatch,
   submitPlayerAction,
+  updatePlayerAvatar,
   updateRoomTactics,
 } from './src/engine/gameMaster.ts';
 import type {
@@ -285,6 +286,7 @@ async function startServer() {
       if (type === 'CREATE_ROOM') {
         const playerId = String(msg.playerId || '').trim();
         const playerName = String(msg.playerName || 'Host').trim();
+        const avatarId = typeof msg.avatarId === 'string' ? msg.avatarId.trim() : undefined;
         const tactics = msg.tactics as MatchTactics | undefined;
         if (!playerId) {
           safeSend(ws, {type: 'ERROR', payload: {message: 'Identificativo giocatore mancante.'}});
@@ -296,6 +298,7 @@ async function startServer() {
           mode: 'MULTIPLAYER',
           hostId: playerId,
           hostName: playerName,
+          hostAvatarId: avatarId,
           tactics,
         });
         const room: RoomRecord = {state, clients: new Set([client]), createdAt: Date.now()};
@@ -310,6 +313,7 @@ async function startServer() {
         const roomCode = String(msg.roomCode || '').toUpperCase().trim();
         const playerId = String(msg.playerId || '').trim();
         const playerName = String(msg.playerName || 'Giocatore').trim();
+        const avatarId = typeof msg.avatarId === 'string' ? msg.avatarId.trim() : undefined;
 
         const room = rooms.get(roomCode);
         if (!room) {
@@ -320,7 +324,7 @@ async function startServer() {
           return;
         }
 
-        const joinRes = addHumanPlayer(room.state, playerId, playerName);
+        const joinRes = addHumanPlayer(room.state, playerId, playerName, avatarId);
         if (!joinRes.ok) {
           safeSend(ws, {type: 'ERROR', payload: {message: joinRes.error || 'Accesso negato.'}});
           return;
@@ -352,6 +356,14 @@ async function startServer() {
 
       const actor = room.state.players.find((p) => p.id === client.playerId);
       if (!actor) return;
+
+      if (type === 'UPDATE_AVATAR') {
+        const avatarId = typeof msg.avatarId === 'string' ? msg.avatarId.trim() : '';
+        if (avatarId === 'RESHUFFLE_BOTS' && !actor.isHost) return;
+        updatePlayerAvatar(room.state, client.playerId, avatarId);
+        broadcastRoomState(room);
+        return;
+      }
 
       if (type === 'UPDATE_TACTICS') {
         if (!actor.isHost) return;
@@ -484,6 +496,8 @@ async function startServer() {
       }
     }
   }, 2000);
+
+  app.use('/src/assets', express.static(path.resolve(__dirname, 'src/assets')));
 
   if (process.env.NODE_ENV !== 'production') {
     const {createServer: createViteServer} = await import('vite');

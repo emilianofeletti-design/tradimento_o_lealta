@@ -30,6 +30,9 @@ export default function App() {
   const {
     playerName,
     setPlayerName,
+    playerAvatarId,
+    setPlayerAvatarId,
+    reshuffleBotAvatars,
     view,
     wsStatus,
     error,
@@ -51,7 +54,7 @@ export default function App() {
   const isNightPhase = view?.phase === 'NIGHT_CONCLAVE';
 
   return (
-    <div className="relative min-h-screen bg-[#0E1012] text-[#ECECE8]">
+    <div className="relative min-h-[100dvh] bg-[#0E1012] text-[#ECECE8]">
       {/* Translucent Castle Atmospheric Backdrop */}
       <div
         aria-hidden="true"
@@ -92,6 +95,8 @@ export default function App() {
             initialRoomCode={initialRoomCode}
             playerName={playerName}
             onChangeName={setPlayerName}
+            playerAvatarId={playerAvatarId}
+            onChangeAvatar={setPlayerAvatarId}
             hasSavedSolo={hasSavedSolo}
             error={error}
             onClearError={clearError}
@@ -110,6 +115,8 @@ export default function App() {
             error={error}
             onLeave={leaveSession}
             onUpdateTactics={updateTactics}
+            onChangeAvatar={setPlayerAvatarId}
+            onReshuffleBotAvatars={reshuffleBotAvatars}
             onLaunch={launchMatch}
           />
         ) : (

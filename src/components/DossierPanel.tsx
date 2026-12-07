@@ -1,18 +1,29 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {Activity, BookOpen, Ear, Link2, Sparkles, Vote} from 'lucide-react';
 import type {ClientGameView} from '../engine/types.ts';
+import {PlayerAvatar} from './PlayerAvatar.tsx';
 
 interface DossierPanelProps {
   view: ClientGameView;
   initialSection?: 'MATRIX' | 'CHRONICLE' | 'EAVESDROPS';
+  mobileCompactMode?: 'DOSSIER' | 'CHRONICLE';
+  onWhisperPlayer?: (playerId: string) => void;
 }
 
 export const DossierPanel: React.FC<DossierPanelProps> = ({
   view,
   initialSection = 'MATRIX',
+  mobileCompactMode,
+  onWhisperPlayer,
 }) => {
   const [section, setSection] = useState<'MATRIX' | 'CHRONICLE' | 'EAVESDROPS'>(initialSection);
   const nameOf = (id: string) => view.players.find((p) => p.id === id)?.name ?? 'Giocatore';
+  const me = view.players.find((p) => p.id === view.meId);
+  const isAlive = Boolean(me?.alive);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   const rankedSuspects = view.players
     .filter((p) => p.alive)
@@ -26,59 +37,107 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
   const eavesdropCount = view.dossier.eavesdrops?.length ?? 0;
 
   return (
-    <div className="space-y-4">
-      {/* Segmented Tab Switch: Matrice / Origliamenti / Cronaca */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#15181C]/88 backdrop-blur-sm border border-white/10">
-        <button
-          type="button"
-          onClick={() => setSection('MATRIX')}
-          className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-            section === 'MATRIX'
-              ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
-              : 'text-[#8E949E] hover:text-white'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5 text-[#C9A45C]" />
-          <span>Matrice</span>
-        </button>
+    <div className="space-y-3 sm:space-y-4">
+      {/* Mobile-aware Segmented Tab Switch: avoids duplicating Cronaca when mobile bottom nav already separates it */}
+      {mobileCompactMode === 'DOSSIER' ? (
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-1 p-1 rounded-xl bg-[#15181C]/90 backdrop-blur-sm border border-white/10">
+          <button
+            type="button"
+            onClick={() => setSection('MATRIX')}
+            className={`min-h-[44px] lg:min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+              section === 'MATRIX'
+                ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5 text-[#C9A45C]" />
+            <span>Matrice</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setSection('EAVESDROPS')}
-          className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer relative ${
-            section === 'EAVESDROPS'
-              ? 'bg-[#2E2435] text-[#E0CEF0] border border-[#A874D4]/40 shadow-sm'
-              : 'text-[#8E949E] hover:text-white'
-          }`}
-        >
-          <Ear className="w-3.5 h-3.5 text-[#C397EB]" />
-          <span>Origliati</span>
-          {eavesdropCount > 0 && (
-            <span className="font-mono text-[10px] px-1 rounded-full bg-[#A874D4]/40 text-white tabular-nums">
-              {eavesdropCount}
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setSection('EAVESDROPS')}
+            className={`min-h-[44px] lg:min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer relative ${
+              section === 'EAVESDROPS'
+                ? 'bg-[#2E2435] text-[#E0CEF0] border border-[#A874D4]/40 shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <Ear className="w-3.5 h-3.5 text-[#C397EB]" />
+            <span>Origliati</span>
+            {eavesdropCount > 0 && (
+              <span className="font-mono text-[10px] px-1.5 rounded-full bg-[#A874D4]/40 text-white tabular-nums">
+                {eavesdropCount}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setSection('CHRONICLE')}
-          className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-            section === 'CHRONICLE'
-              ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
-              : 'text-[#8E949E] hover:text-white'
-          }`}
-        >
-          <BookOpen className="w-3.5 h-3.5 text-[#C9A45C]" />
-          <span>Cronaca</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setSection('CHRONICLE')}
+            className={`hidden lg:inline-flex min-h-[40px] px-2 rounded-lg text-xs font-medium items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              section === 'CHRONICLE'
+                ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#C9A45C]" />
+            <span>Cronaca</span>
+          </button>
+        </div>
+      ) : mobileCompactMode === 'CHRONICLE' ? null : (
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#15181C]/90 backdrop-blur-sm border border-white/10">
+          <button
+            type="button"
+            onClick={() => setSection('MATRIX')}
+            className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              section === 'MATRIX'
+                ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5 text-[#C9A45C]" />
+            <span>Matrice</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSection('EAVESDROPS')}
+            className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer relative ${
+              section === 'EAVESDROPS'
+                ? 'bg-[#2E2435] text-[#E0CEF0] border border-[#A874D4]/40 shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <Ear className="w-3.5 h-3.5 text-[#C397EB]" />
+            <span>Origliati</span>
+            {eavesdropCount > 0 && (
+              <span className="font-mono text-[10px] px-1 rounded-full bg-[#A874D4]/40 text-white tabular-nums">
+                {eavesdropCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSection('CHRONICLE')}
+            className={`min-h-[40px] px-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              section === 'CHRONICLE'
+                ? 'bg-[#22262D] text-[#F4F3EE] shadow-sm'
+                : 'text-[#8E949E] hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#C9A45C]" />
+            <span>Cronaca</span>
+          </button>
+        </div>
+      )}
 
       {/* 1. MATRIX TAB */}
       {section === 'MATRIX' && (
-        <div className="space-y-4">
+        <div className="space-y-3 sm:space-y-4">
           {/* Group Suspicion Index */}
-          <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
+          <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4">
             <div className="flex items-baseline justify-between gap-2 pb-3 border-b border-white/8">
               <h3 className="text-sm font-semibold text-[#F4F3EE]">Indice di Sospetto</h3>
               <span className="text-xs text-[#8E949E]">Media gruppo</span>
@@ -92,23 +151,51 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
                     : groupSusp >= 35
                       ? 'bg-[#C9A45C]'
                       : 'bg-[#4DA37A]';
+                const canWhisper =
+                  onWhisperPlayer &&
+                  isAlive &&
+                  player.id !== view.meId &&
+                  view.phase !== 'GAME_OVER';
+
                 return (
-                  <div key={player.id}>
-                    <div className="flex items-baseline justify-between text-xs mb-1">
-                      <span className="font-medium text-[#ECECE8] truncate">
-                        {player.name}
-                        {player.id === view.meId ? ' (Tu)' : ''}
-                      </span>
-                      <span className="font-mono text-[#A2A7B0] tabular-nums">
-                        {groupSusp}% · Cred. {player.credibility >= 0 ? `+${player.credibility}` : player.credibility}
-                      </span>
+                  <div key={player.id} className="flex items-center gap-2.5">
+                    <PlayerAvatar
+                      avatarId={player.avatarId}
+                      initials={player.initials}
+                      accentHex={player.accentHex}
+                      name={player.name}
+                      size="sm"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-baseline justify-between gap-2 text-xs mb-1">
+                        <span className="font-medium text-[#ECECE8] truncate">
+                          {player.name}
+                          {player.id === view.meId ? ' (Tu)' : ''}
+                        </span>
+                        <span className="font-mono text-[#A2A7B0] tabular-nums shrink-0">
+                          {groupSusp}% · Cred.{' '}
+                          {player.credibility >= 0 ? `+${player.credibility}` : player.credibility}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[#0E1012] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-200 ${barColor}`}
+                          style={{width: `${Math.min(100, Math.max(4, groupSusp))}%`}}
+                        />
+                      </div>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#0E1012] overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-200 ${barColor}`}
-                        style={{width: `${Math.min(100, Math.max(4, groupSusp))}%`}}
-                      />
-                    </div>
+
+                    {canWhisper && (
+                      <button
+                        type="button"
+                        onClick={() => onWhisperPlayer(player.id)}
+                        aria-label={`Sussurra a ${player.name}`}
+                        title={`Sussurra a ${player.name}`}
+                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#A874D4]/25 bg-[#241B2D]/70 text-[#C397EB] hover:bg-[#2E223A] flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <Ear className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -116,7 +203,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
           </div>
 
           {/* Observed Alliances */}
-          <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
+          <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4">
             <div className="flex items-center justify-between pb-3 border-b border-white/8">
               <div className="flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5 text-[#C9A45C]" />
@@ -152,7 +239,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
           </div>
 
           {/* Voting History */}
-          <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
+          <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4">
             <div className="flex items-center justify-between pb-3 border-b border-white/8">
               <div className="flex items-center gap-1.5">
                 <Vote className="w-3.5 h-3.5 text-[#C9A45C]" />
@@ -168,7 +255,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
                 I voti di ogni Tavola Rotonda compariranno qui dopo lo spoglio.
               </p>
             ) : (
-              <ul className="mt-2 divide-y divide-white/6 max-h-48 overflow-y-auto">
+              <ul className="mt-2 divide-y divide-white/6 lg:max-h-48 lg:overflow-y-auto">
                 {[...view.dossier.voteHistory].reverse().map((v, idx) => (
                   <li
                     key={`${v.round}_${v.voterId}_${idx}`}
@@ -190,7 +277,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
 
       {/* 2. EAVESDROPS TAB (Origliamenti) */}
       {section === 'EAVESDROPS' && (
-        <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4 space-y-4">
+        <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-white/8">
             <div className="flex items-center gap-1.5">
               <Ear className="w-4 h-4 text-[#C397EB]" />
@@ -224,7 +311,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+            <div className="space-y-3 lg:max-h-[60vh] lg:overflow-y-auto">
               {[...view.dossier.eavesdrops].reverse().map((f) => {
                 const clarityBadge =
                   f.clarity === 'HIGH'
@@ -267,7 +354,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
 
       {/* 3. CHRONICLE TAB */}
       {section === 'CHRONICLE' && (
-        <div className="rounded-2xl border border-white/10 bg-[#15181C]/88 backdrop-blur-sm p-4">
+        <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3.5 sm:p-4">
           <div className="flex items-center justify-between pb-3 border-b border-white/8">
             <h3 className="text-sm font-semibold text-[#F4F3EE]">Cronaca Procedurale</h3>
             <span className="font-mono text-xs text-[#8E949E] tabular-nums">
@@ -275,7 +362,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
             </span>
           </div>
 
-          <ol className="mt-3 space-y-3 max-h-[60vh] overflow-y-auto">
+          <ol className="mt-3 space-y-3 lg:max-h-[60vh] lg:overflow-y-auto">
             {view.chronicle.map((entry) => {
               const titleColor =
                 entry.tone === 'danger'

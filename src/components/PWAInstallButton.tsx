@@ -14,12 +14,14 @@ export const PWAInstallButton: React.FC<{compact?: boolean}> = ({compact = false
       <button
         type="button"
         onClick={install}
-        className={`inline-flex items-center justify-center gap-2 rounded-lg border border-[#C9A45C]/40 bg-[#C9A45C]/12 text-[#E9D39D] hover:bg-[#C9A45C]/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-          compact ? 'min-h-[40px] px-3 py-1.5 text-xs font-medium' : 'min-h-[44px] px-4 py-2 text-sm font-medium'
+        className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-lg border border-[#C9A45C]/40 bg-[#C9A45C]/12 text-[#E9D39D] hover:bg-[#C9A45C]/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          compact ? 'min-h-[40px] px-2.5 sm:px-3 py-1.5 text-xs font-medium' : 'min-h-[44px] px-4 py-2 text-sm font-medium'
         }`}
       >
         <Download className="w-4 h-4 shrink-0" />
-        <span>Installa App</span>
+        <span>
+          Installa<span className="hidden sm:inline"> App</span>
+        </span>
       </button>
     );
   }
@@ -30,12 +32,14 @@ export const PWAInstallButton: React.FC<{compact?: boolean}> = ({compact = false
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className={`inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 text-[#ECECE8] hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            compact ? 'min-h-[40px] px-3 py-1.5 text-xs font-medium' : 'min-h-[44px] px-4 py-2 text-sm font-medium'
+          className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-lg border border-white/15 bg-white/5 text-[#ECECE8] hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            compact ? 'min-h-[40px] px-2.5 sm:px-3 py-1.5 text-xs font-medium' : 'min-h-[44px] px-4 py-2 text-sm font-medium'
           }`}
         >
           <Download className="w-4 h-4 shrink-0" />
-          <span>Installa su iOS</span>
+          <span>
+            Installa<span className="hidden sm:inline"> su iOS</span>
+          </span>
         </button>
 
         {showIOSGuide && (
@@ -88,10 +92,10 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed top-14 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-lg border border-[#C9A45C]/40 bg-[#1B1E23]/95 backdrop-blur-md px-3.5 py-2 text-xs font-medium text-[#E9D39D] shadow-lg whitespace-nowrap"
+      className="fixed top-[calc(3.5rem+env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] flex items-center gap-2 rounded-lg border border-[#C9A45C]/40 bg-[#1B1E23]/95 backdrop-blur-md px-3 py-2 text-xs font-medium text-[#E9D39D] shadow-lg"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Modalità Offline attiva — Gioco singolo disponibile</span>
+      <span className="truncate">Modalità Offline · Gioco singolo pronto</span>
     </div>
   );
 };
@@ -105,7 +109,7 @@ export const NotificationToastStack: React.FC<{
   return (
     <div
       aria-live="polite"
-      className="fixed top-3 left-3 right-3 sm:left-auto sm:right-5 sm:top-5 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"
+      className="fixed top-[calc(3.5rem+env(safe-area-inset-top))] left-3 right-3 sm:left-auto sm:right-5 sm:top-5 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"
     >
       {toasts.map((toast) => {
         const borderClass =

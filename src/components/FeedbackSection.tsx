@@ -248,7 +248,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
                     role="radio"
                     aria-checked={active}
                     onClick={() => setCategory(catKey)}
-                    className={`min-h-[42px] px-2 py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap truncate cursor-pointer ${
                       active
                         ? 'bg-[#22262D] text-[#F4F3EE]'
                         : 'text-[#8E949E] hover:text-white'
@@ -283,7 +283,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
                       ? 'Es. Il PNG Analista accusa troppo presto'
                       : 'Es. Aggiungere timer personalizzato'
                 }
-                className="w-full min-h-[44px] rounded-xl border border-white/12 bg-[#0E1012] px-3.5 text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
+                className="w-full min-h-[46px] rounded-xl border border-white/12 bg-[#0E1012] px-3.5 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
               />
             </div>
 
@@ -301,7 +301,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
                 placeholder="Anonimo"
-                className="w-full min-h-[44px] rounded-xl border border-white/12 bg-[#0E1012] px-3.5 text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
+                className="w-full min-h-[46px] rounded-xl border border-white/12 bg-[#0E1012] px-3.5 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
               />
             </div>
           </div>
@@ -329,7 +329,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
                 if (validationError) setValidationError(null);
               }}
               placeholder={currentMeta.placeholder}
-              className="w-full rounded-xl border border-white/12 bg-[#0E1012] px-3.5 py-3 text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors resize-y leading-relaxed"
+              className="w-full rounded-xl border border-white/12 bg-[#0E1012] px-3.5 py-3 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors resize-y leading-relaxed"
             />
           </div>
 
@@ -475,7 +475,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full sm:max-w-xl max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-white/12 bg-[#15181C] text-[#ECECE8] shadow-2xl pb-safe">
+      <div className="w-full sm:max-w-xl max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-white/12 bg-[#15181C] text-[#ECECE8] shadow-2xl pb-safe">
         {/* Mobile bottom-sheet grab handle */}
         <div className="sm:hidden flex justify-center pt-3 pb-1">
           <div className="w-10 h-1.5 rounded-full bg-white/15" />
@@ -501,7 +501,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Chiudi finestra feedback"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/6 transition-colors cursor-pointer shrink-0"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/6 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>

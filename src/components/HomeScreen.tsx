@@ -14,11 +14,14 @@ import {
 import {ARCHETYPES} from '../engine/personalities.ts';
 import {FeedbackForm} from './FeedbackSection.tsx';
 import {PWAInstallButton} from './PWAInstallButton.tsx';
+import {AvatarPickerSelector} from './PlayerAvatar.tsx';
 
 interface HomeScreenProps {
   initialRoomCode: string;
   playerName: string;
   onChangeName: (name: string) => void;
+  playerAvatarId: string;
+  onChangeAvatar: (avatarId: string) => void;
   hasSavedSolo: boolean;
   error: string | null;
   onClearError: () => void;
@@ -39,6 +42,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   initialRoomCode,
   playerName,
   onChangeName,
+  playerAvatarId,
+  onChangeAvatar,
   hasSavedSolo,
   error,
   onClearError,
@@ -70,13 +75,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-transparent text-[#ECECE8] flex flex-col">
+    <div className="min-h-[100dvh] bg-transparent text-[#ECECE8] flex flex-col">
       {/* Strict 3-zone top bar contract */}
-      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0E1012]/80 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0E1012]/90 backdrop-blur-md pt-safe">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-6 md:gap-8">
           <a
             href="#top"
-            className="font-display text-lg font-semibold tracking-wider text-[#E9D39D] whitespace-nowrap shrink-0"
+            className="font-display text-sm sm:text-lg font-semibold tracking-wide sm:tracking-wider text-[#E9D39D] truncate min-w-0"
           >
             Tradimento o Lealtà
           </a>
@@ -108,14 +113,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </a>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton compact />
             <button
               type="button"
               onClick={onStartSolo.bind(null, playerName || 'Stratega')}
-              className="min-h-[40px] px-4 py-2 rounded-lg bg-[#C9A45C] text-[#0E1012] text-xs font-semibold hover:bg-[#D6B46E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-4 py-2 rounded-lg bg-[#C9A45C] text-[#0E1012] text-xs font-semibold hover:bg-[#D6B46E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Gioca Offline
+              Gioca<span className="hidden min-[380px]:inline"> Offline</span>
             </button>
           </div>
         </div>
@@ -160,7 +165,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       setActiveMode('CREATE');
                       onClearError();
                     }}
-                    className={`min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                       activeMode === 'CREATE'
                         ? 'bg-[#22262D] text-[#F4F3EE]'
                         : 'text-[#8E949E] hover:text-white'
@@ -176,7 +181,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       setActiveMode('JOIN');
                       onClearError();
                     }}
-                    className={`min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                       activeMode === 'JOIN'
                         ? 'bg-[#22262D] text-[#F4F3EE]'
                         : 'text-[#8E949E] hover:text-white'
@@ -192,7 +197,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       setActiveMode('SOLO');
                       onClearError();
                     }}
-                    className={`min-h-[42px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                       activeMode === 'SOLO'
                         ? 'bg-[#22262D] text-[#F4F3EE]'
                         : 'text-[#8E949E] hover:text-white'
@@ -218,9 +223,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       value={playerName}
                       onChange={(e) => onChangeName(e.target.value)}
                       placeholder="Es. Marco, Chiara, Emiliano..."
-                      className="w-full min-h-[46px] rounded-xl border border-white/12 bg-[#0E1012] px-4 text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
+                      className="w-full min-h-[46px] rounded-xl border border-white/12 bg-[#0E1012] px-4 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] transition-colors"
                     />
                   </div>
+
+                  <AvatarPickerSelector
+                    selectedAvatarId={playerAvatarId}
+                    onSelectAvatar={onChangeAvatar}
+                    playerName={playerName || 'Tu'}
+                  />
 
                   {activeMode === 'JOIN' && (
                     <div>
@@ -283,14 +294,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </form>
 
                 {hasSavedSolo && (
-                  <div className="mt-4 pt-4 border-t border-white/8 flex items-center justify-between gap-3">
+                  <div className="mt-4 pt-4 border-t border-white/8 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="text-xs text-[#A2A7B0]">
                       Partita offline salvata in locale
                     </div>
                     <button
                       type="button"
                       onClick={onResumeSolo}
-                      className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[#C9A45C]/35 text-xs font-medium text-[#E9D39D] hover:bg-[#C9A45C]/12 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="min-h-[42px] px-3.5 py-1.5 rounded-lg border border-[#C9A45C]/35 text-xs font-medium text-[#E9D39D] hover:bg-[#C9A45C]/12 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Riprendi Partita</span>

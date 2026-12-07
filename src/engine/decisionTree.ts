@@ -201,20 +201,65 @@ export function applyMissionToDb(
   for (const actor of alive) {
     const stance = actions[actor.id];
     if (stance === 'CONTRIBUTE') {
-      db.credibility[actor.id] = clamp((db.credibility[actor.id] ?? 0) + 6, -100, 100);
+      db.credibility[actor.id] = clamp((db.credibility[actor.id] ?? 0) + 7, -100, 100);
     }
-    // If sabotage occurred, Analysts & Observers raise suspicion on non-contributors (deterministic heuristic clue)
+    // If sabotage occurred, observant Faithfuls pick up behavioral cues on actual saboteurs (probabilistic archetype deduction)
     if (sabotagedCount > 0 && stance === 'SABOTAGE') {
-      db.heat[actor.id] = (db.heat[actor.id] ?? 0) + 9;
+      db.heat[actor.id] = (db.heat[actor.id] ?? 0) + 10;
+      db.credibility[actor.id] = clamp((db.credibility[actor.id] ?? 0) - 7, -100, 100);
       for (const observer of alive) {
-        if (observer.id === actor.id) continue;
+        if (observer.id === actor.id || observer.role === 'TRAITOR') continue;
         const traits = observer.archetype ? ARCHETYPES[observer.archetype] : null;
-        if (traits && traits.analytical >= 70 && nextRandom(state) < 0.62) {
-          adjustPair(db, observer.id, actor.id, -10, 14);
+        if (!traits) continue;
+        if (traits.analytical >= 70 && nextRandom(state) < 0.68) {
+          adjustPair(db, observer.id, actor.id, -11, 16);
+        } else if ((traits.analytical >= 50 || traits.paranoia >= 55) && nextRandom(state) < 0.36) {
+          adjustPair(db, observer.id, actor.id, -7, 10);
         }
       }
     }
   }
+}
+
+/**
+ * Updates relational DB after a Night Murder using purely public behavioral signals:
+ * smart Faithfuls review who the murdered Faithful had been accusing or defending.
+ */
+export function applyNightMurderToDb(state: RoomGameState, murderedId: string) {
+  const db = state.relationalDb;
+  const alive = state.players.filter((p) => p.alive);
+
+  const accusedByVictim = new Set(
+    db.statements
+      .filter((s) => s.speakerId === murderedId && s.intent === 'ACCUSE')
+      .map((s) => s.targetId)
+  );
+  const defendedByVictim = new Set(
+    db.statements
+      .filter((s) => s.speakerId === murderedId && s.intent === 'DEFEND')
+      .map((s) => s.targetId)
+  );
+
+  for (const target of alive) {
+    if (accusedByVictim.has(target.id)) {
+      db.heat[target.id] = (db.heat[target.id] ?? 0) + 8;
+      for (const obs of alive) {
+        if (obs.id === target.id || obs.role === 'TRAITOR') continue;
+        const traits = obs.archetype ? ARCHETYPES[obs.archetype] : null;
+        if (traits && (traits.analytical >= 60 || traits.paranoia >= 60)) {
+          adjustPair(db, obs.id, target.id, -8, 13);
+        }
+      }
+    }
+    if (defendedByVictim.has(target.id)) {
+      for (const obs of alive) {
+        if (obs.id === target.id || obs.role === 'TRAITOR') continue;
+        adjustPair(db, obs.id, target.id, 6, -7);
+      }
+    }
+  }
+
+  refreshAlliances(db, state.players, state.round);
 }
 
 /**
@@ -259,29 +304,58 @@ export function applyBanishmentToDb(
       const votedForBanished = votes[voter.id] === banishedId;
       if (revealedRole === 'TRAITOR') {
         if (votedForBanished) {
-          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) + 22, -100, 100);
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) + 24, -100, 100);
           for (const obs of alive) {
-            if (obs.id !== voter.id) adjustPair(db, obs.id, voter.id, 14, -16);
+            if (obs.id !== voter.id) adjustPair(db, obs.id, voter.id, 16, -18);
+          }
+        } else {
+          // Refusing to vote for a revealed Traitor draws analytical scrutiny
+          for (const obs of alive) {
+            if (obs.id === voter.id || obs.role === 'TRAITOR') continue;
+            const traits = obs.archetype ? ARCHETYPES[obs.archetype] : null;
+            if (traits && traits.analytical >= 65) {
+              adjustPair(db, obs.id, voter.id, -5, 7);
+            }
           }
         }
         if (defendersOfBanished.has(voter.id)) {
           // Massive suspicion spike for defending a proven Traitor!
-          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) - 20, -100, 100);
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) - 22, -100, 100);
           db.heat[voter.id] = (db.heat[voter.id] ?? 0) + 22;
           for (const obs of alive) {
             if (obs.id !== voter.id) adjustPair(db, obs.id, voter.id, -24, 28);
           }
         }
         if (accusersOfBanished.has(voter.id)) {
-          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) + 14, -100, 100);
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) + 16, -100, 100);
         }
       } else {
-        // Banished was FAITHFUL: punish reckless accusers slightly
+        // Banished was FAITHFUL: punish reckless accusers/voters and reward defenders of the innocent!
         if (accusersOfBanished.has(voter.id)) {
-          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) - 12, -100, 100);
-          db.heat[voter.id] = (db.heat[voter.id] ?? 0) + 12;
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) - 14, -100, 100);
+          db.heat[voter.id] = (db.heat[voter.id] ?? 0) + 14;
           for (const obs of alive) {
-            if (obs.id !== voter.id) adjustPair(db, obs.id, voter.id, -10, 14);
+            if (obs.id !== voter.id && obs.role !== 'TRAITOR') {
+              adjustPair(db, obs.id, voter.id, -12, 16);
+            }
+          }
+        } else if (votedForBanished) {
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) - 6, -100, 100);
+          for (const obs of alive) {
+            if (obs.id !== voter.id && obs.role !== 'TRAITOR') {
+              const traits = obs.archetype ? ARCHETYPES[obs.archetype] : null;
+              if (traits && traits.analytical >= 60) {
+                adjustPair(db, obs.id, voter.id, -5, 8);
+              }
+            }
+          }
+        }
+        if (defendersOfBanished.has(voter.id) && !votedForBanished) {
+          db.credibility[voter.id] = clamp((db.credibility[voter.id] ?? 0) + 14, -100, 100);
+          for (const obs of alive) {
+            if (obs.id !== voter.id && obs.role !== 'TRAITOR') {
+              adjustPair(db, obs.id, voter.id, 12, -14);
+            }
           }
         }
       }
@@ -314,14 +388,14 @@ export function decideBotMissionStance(bot: Player, state: RoomGameState): Missi
     }
   }
 
-  // Traitors may sabotage if high-tension or Manipulator, but avoid sabotaging every turn to stay hidden
-  if (bot.role === 'TRAITOR') {
+  // Traitors sabotage opportunistically, but lay low when already under room heat!
+  if (bot.role === 'TRAITOR' && heat < 14) {
     const sabotageChance =
       state.tactics.gmIntensity === 'HIGH_TENSION'
-        ? 0.35
+        ? 0.36
         : traits.deception >= 80
-          ? 0.26
-          : 0.14;
+          ? 0.30
+          : 0.20;
     if (nextRandom(state) < sabotageChance) {
       return 'SABOTAGE';
     }
@@ -386,33 +460,42 @@ export function decideBotBanishmentVote(
           nextRandom(state) * 12;
         reason = targetHeat >= 22 ? 'bandwagon' : 'threat_removal';
       }
+    } else {
+      // Faithful Branch: multi-signal deterministic deduction
       // Accomplice deduction: did this target defend someone who was banished and revealed as a Traitor?
       const defendedTraitorCount = db.statements.filter(
         (s) =>
           s.speakerId === targetId &&
           s.intent === 'DEFEND' &&
-          state.players.some((p) => p.id === s.targetId && p.role === 'TRAITOR' && !p.alive)
+          state.players.some(
+            (p) => p.id === s.targetId && p.roleRevealedPublicly && p.role === 'TRAITOR' && !p.alive
+          )
       ).length;
 
-      // GM clue synergy
-      const isClueTarget = Boolean(
+      // GM clue synergy: ANONYMOUS_DOSSIER implicates suspect (+32), OATH_OF_TRUST clears honest Faithful (-26)!
+      const clueMentionsTarget = Boolean(
         state.activeEvent?.revealedClueText &&
         state.activeEvent.revealedClueText.includes(target.name)
       );
+      const isNegativeClue =
+        clueMentionsTarget && state.activeEvent?.effectType !== 'OATH_OF_TRUST';
+      const isPositiveAlibi =
+        clueMentionsTarget && state.activeEvent?.effectType === 'OATH_OF_TRUST';
 
       score =
-        mySusp * (1.05 + traits.analytical / 115) -
+        mySusp * (1.1 + traits.analytical / 110) -
         myTrust * (0.6 + traits.loyalty / 150) +
         targetHeat * (0.65 + traits.conformity / 110) -
-        targetCred * 0.4 +
-        defendedTraitorCount * 34 +
-        (isClueTarget ? 28 : 0) +
-        (attackedMe ? traits.aggressiveness * 0.5 : 0) +
-        nextRandom(state) * 8;
+        targetCred * 0.45 +
+        defendedTraitorCount * 36 +
+        (isNegativeClue ? 34 : 0) -
+        (isPositiveAlibi ? 28 : 0) +
+        (attackedMe ? traits.aggressiveness * 0.45 : 0) +
+        nextRandom(state) * 7;
 
       if (defendedTraitorCount > 0) {
         reason = 'accomplice_deduction';
-      } else if (isClueTarget) {
+      } else if (isNegativeClue) {
         reason = 'gm_clue_followup';
       } else if (attackedMe && traits.aggressiveness >= 65) {
         reason = 'retaliation';
@@ -449,14 +532,15 @@ export function decideBotNightTarget(bot: Player, state: RoomGameState): string 
     const targetCred = db.credibility[target.id] ?? 0;
     const targetHeat = db.heat[target.id] ?? 0;
 
-    // Avoid murdering a player with confirmed or likely Shield!
+    // Avoid murdering a player with confirmed PUBLIC Shield
     const publicShieldPenalty =
       state.tactics.shieldMode === 'PUBLIC' && target.hasShield ? -250 : 0;
-    // Also estimate secret shield risk if they sought shield or won recent mini-game
+    // When shield is SECRET, Traitors can only guess based on observable mission stance (no cheating!)
     const suspectedShieldPenalty =
-      (target.hasShield || state.missionActions[target.id] === 'SEEK_SHIELD') &&
-      nextRandom(state) < 0.65
-        ? -60
+      state.tactics.shieldMode === 'SECRET' &&
+      state.missionActions[target.id] === 'SEEK_SHIELD' &&
+      nextRandom(state) < 0.35
+        ? -35
         : 0;
 
     // Eliminate players with the Spy Perk (they can eavesdrop on hallway whispers!)
@@ -505,8 +589,22 @@ export function decideBotFireChoice(bot: Player, state: RoomGameState): FireChoi
     0
   );
 
-  // If paranoid or still suspects someone strongly, keep banishing
-  const threshold = 58 - Math.round((traits.paranoia - 50) * 0.35);
+  // Publicly known Traitors eliminated so far vs expected starting count for room size
+  const revealedTraitors = state.players.filter(
+    (p) => !p.alive && p.roleRevealedPublicly && p.role === 'TRAITOR'
+  ).length;
+  const totalPlayers = state.players.length;
+  const expectedMinTraitors = totalPlayers >= 11 ? 3 : totalPlayers >= 7 ? 2 : 1;
+
+  // If mathematically fewer Traitors have been revealed than expected and >2 players remain, Faithfuls keep banishing!
+  if (aliveOthers.length >= 2 && revealedTraitors < expectedMinTraitors) {
+    if (traits.analytical >= 55 || traits.paranoia >= 55 || maxSusp >= 36) {
+      return 'BANISH_AGAIN';
+    }
+  }
+
+  // Otherwise banish again if paranoid or still suspects someone strongly
+  const threshold = 52 - Math.round((traits.paranoia - 50) * 0.35);
   return maxSusp >= threshold ? 'BANISH_AGAIN' : 'END_GAME';
 }
 

@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -17,7 +17,7 @@ import type {
   MissionStance,
   TacticalIntent,
 } from '../engine/types.ts';
-import {ChatPanel} from './ChatPanel.tsx';
+import {ChatPanel, type ChatChannel} from './ChatPanel.tsx';
 import {DossierPanel} from './DossierPanel.tsx';
 import {FeedbackModal} from './FeedbackSection.tsx';
 import {TacticalActionPanel} from './TacticalActionPanel.tsx';
@@ -65,10 +65,49 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   onSendWhisper,
 }) => {
   const [mobileTab, setMobileTab] = useState<MobileTab>('TABLE');
+  const [chatChannel, setChatChannel] = useState<ChatChannel>('PUBLIC');
+  const [whisperPartnerId, setWhisperPartnerId] = useState<string>(
+    () => view.players.find((p) => p.alive && p.id !== view.meId)?.id ?? ''
+  );
   const [unreadChat, setUnreadChat] = useState(0);
-  const [lastSeenChatCount, setLastSeenChatCount] = useState(view.chat.length + (view.whispers?.length ?? 0));
+  const [lastSeenChatCount, setLastSeenChatCount] = useState(
+    view.chat.length + (view.whispers?.length ?? 0)
+  );
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const me = view.players.find((p) => p.id === view.meId);
+  const isAlive = Boolean(me?.alive);
+  const isTraitor = view.myRole === 'TRAITOR';
+
+  // Keep selected whisper partner valid only if currently selected player is missing or eliminated
+  useEffect(() => {
+    const stillValid = view.players.some(
+      (p) => p.id === whisperPartnerId && p.alive && p.id !== view.meId
+    );
+    if (!stillValid) {
+      const firstAlive = view.players.find((p) => p.alive && p.id !== view.meId);
+      setWhisperPartnerId(firstAlive?.id ?? '');
+    }
+  }, [view.players, view.meId, whisperPartnerId]);
+
+  // Keep channel valid if player is not a Traitor
+  useEffect(() => {
+    if (!isTraitor && chatChannel === 'TRAITORS') {
+      setChatChannel('PUBLIC');
+    }
+  }, [isTraitor, chatChannel]);
+
+  // Whether the player currently has an urgent secret/phase action waiting on the Table tab
+  const needsTableAction =
+    isAlive &&
+    !view.myCurrentAction &&
+    (view.phase === 'ROLE_REVEAL' ||
+      view.phase === 'MISSION' ||
+      view.phase === 'MINI_GAME' ||
+      view.phase === 'BANISHMENT_VOTE' ||
+      view.phase === 'NIGHT_CONCLAVE' ||
+      view.phase === 'FIRE_OF_TRUTH');
+
+  const eavesdropCount = view.dossier.eavesdrops?.length ?? 0;
 
   useEffect(() => {
     const totalMsgs = view.chat.length + (view.whispers?.length ?? 0);
@@ -94,35 +133,61 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     }
   }, [view.phase, view.round]);
 
+  const handleSelectChannel = useCallback(
+    (nextChannel: ChatChannel) => {
+      if (nextChannel === 'TRAITORS' && !isTraitor) {
+        setChatChannel('PUBLIC');
+        return;
+      }
+      setChatChannel(nextChannel);
+    },
+    [isTraitor]
+  );
+
+  const openChatChannel = useCallback(
+    (channel: ChatChannel, partnerId?: string) => {
+      handleSelectChannel(channel);
+      if (partnerId) {
+        setWhisperPartnerId(partnerId);
+      }
+      setMobileTab('CHAT');
+    },
+    [handleSelectChannel]
+  );
+
   return (
-    <div className="min-h-screen bg-transparent text-[#ECECE8] pb-20 lg:pb-6">
-      {/* Compact 48px Sticky Top Bar (leaves >85% viewport height on mobile) */}
-      <header className="sticky top-0 z-30 h-12 border-b border-white/8 bg-[#0E1012]/82 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-full flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+    <div className="h-[100dvh] lg:h-auto lg:min-h-screen flex flex-col lg:block overflow-hidden lg:overflow-visible bg-transparent text-[#ECECE8]">
+      {/* Compact Sticky/Docked Top Bar — pt-safe on outer header, fixed h-12 on inner row so safe-area never squishes buttons */}
+      <header className="shrink-0 lg:sticky lg:top-0 z-30 border-b border-white/8 bg-[#0E1012]/90 backdrop-blur-md pt-safe">
+        <div className="max-w-7xl mx-auto px-2 sm:px-6 h-12 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={onLeave}
               aria-label="Esci dalla partita"
-              className="min-h-[40px] min-w-[40px] -ml-1.5 flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
+              className="min-h-[44px] min-w-[42px] -ml-1 flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#F4F3EE] truncate">
-                {view.mode === 'SOLO_OFFLINE' ? 'Singolo Offline' : `Stanza ${view.roomCode}`}
-                <span className="text-[#7B818C] font-normal"> · G{view.round}</span>
+              <p className="text-xs sm:text-sm font-semibold text-[#F4F3EE] truncate">
+                {view.storyArc
+                  ? view.storyArc.title
+                  : view.mode === 'SOLO_OFFLINE'
+                    ? 'Singolo Offline'
+                    : `Stanza ${view.roomCode}`}
+                <span className="text-[#8E949E] font-normal"> · G{view.round}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="text-right">
-              <span className="font-mono text-xs sm:text-sm font-semibold text-[#E9D39D] tabular-nums">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+            <div className="text-right pr-1 sm:pr-2">
+              <span className="font-mono text-xs sm:text-sm font-semibold text-[#E9D39D] tabular-nums whitespace-nowrap">
                 €{view.prizePot.toLocaleString('it-IT')}
               </span>
               {view.mode === 'MULTIPLAYER' && wsStatus === 'RECONNECTING' && (
-                <span className="ml-2 text-[11px] text-[#F09A9A]">Riconnessione...</span>
+                <span className="ml-1 text-[10px] text-[#F09A9A]">Riconn...</span>
               )}
             </div>
 
@@ -131,7 +196,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               onClick={onRequestPush}
               aria-label="Notifiche push"
               title={pushPermission === 'granted' ? 'Notifiche attive' : 'Attiva notifiche turno'}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
             >
               {pushPermission === 'granted' ? (
                 <Bell className="w-4 h-4 text-[#4DA37A]" />
@@ -145,7 +210,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               onClick={onToggleSound}
               aria-label="Audio tattico"
               title={soundEnabled ? 'Disattiva audio' : 'Attiva audio'}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
             >
               {soundEnabled ? (
                 <Volume2 className="w-4 h-4 text-[#C9A45C]" />
@@ -159,7 +224,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               onClick={() => setFeedbackOpen(true)}
               aria-label="Invia consiglio o segnala bug"
               title="Invia consiglio o segnala bug"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
             >
               <MessageSquarePlus className="w-4 h-4" />
             </button>
@@ -167,23 +232,56 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         </div>
       </header>
 
-      {/* Main Content: Single active tab on Mobile, 3-column tactical command on Desktop */}
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-4 lg:pt-5">
+      {/* Main Content: Flex-1 scroll container on Mobile (never overlapped by top or bottom bar), 3-column grid on Desktop */}
+      <main
+        className={`flex-1 min-h-0 w-full max-w-7xl mx-auto lg:flex-none lg:overflow-visible ${
+          mobileTab === 'CHAT'
+            ? 'flex flex-col overflow-hidden p-2 sm:px-6 lg:block lg:pt-5 lg:pb-6'
+            : 'overflow-y-auto px-3 pt-3 pb-6 sm:px-6 lg:pt-5 lg:pb-6'
+        }`}
+      >
         {/* Mobile Viewport (< lg) */}
-        <div className="lg:hidden">
+        <div
+          className={`lg:hidden ${
+            mobileTab === 'CHAT' ? 'flex-1 min-h-0 flex flex-col' : 'block'
+          }`}
+        >
           {mobileTab === 'TABLE' && (
             <TacticalActionPanel
               view={view}
               onAction={onAction}
               onRestartToLobby={onRestartToLobby}
-              onSwitchToChat={() => setMobileTab('CHAT')}
+              onSwitchToChat={(ch, partnerId) => openChatChannel(ch ?? 'PUBLIC', partnerId)}
             />
           )}
           {mobileTab === 'CHAT' && (
-            <ChatPanel view={view} onSendChat={onSendChat} onSendWhisper={onSendWhisper} />
+            <ChatPanel
+              view={view}
+              channel={chatChannel}
+              onChangeChannel={handleSelectChannel}
+              whisperPartnerId={whisperPartnerId}
+              onChangeWhisperPartnerId={setWhisperPartnerId}
+              onSendChat={onSendChat}
+              onSendWhisper={onSendWhisper}
+              onReturnToTable={() => setMobileTab('TABLE')}
+              onQuickAdvancePhase={
+                isAlive && view.phase === 'ROUND_TABLE' && !view.myCurrentAction
+                  ? () => onAction({type: 'CONFIRM_READY'})
+                  : undefined
+              }
+            />
           )}
-          {mobileTab === 'DOSSIER' && <DossierPanel view={view} initialSection="MATRIX" />}
-          {mobileTab === 'CHRONICLE' && <DossierPanel view={view} initialSection="CHRONICLE" />}
+          {mobileTab === 'DOSSIER' && (
+            <DossierPanel
+              view={view}
+              initialSection="MATRIX"
+              mobileCompactMode="DOSSIER"
+              onWhisperPlayer={(playerId) => openChatChannel('WHISPERS', playerId)}
+            />
+          )}
+          {mobileTab === 'CHRONICLE' && (
+            <DossierPanel view={view} initialSection="CHRONICLE" mobileCompactMode="CHRONICLE" />
+          )}
         </div>
 
         {/* Desktop 3-Column Tactical Layout (>= lg) */}
@@ -193,30 +291,53 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               view={view}
               onAction={onAction}
               onRestartToLobby={onRestartToLobby}
+              onSwitchToChat={(ch, partnerId) => openChatChannel(ch ?? 'PUBLIC', partnerId)}
             />
           </section>
 
           <section className="lg:col-span-5">
-            <ChatPanel view={view} onSendChat={onSendChat} onSendWhisper={onSendWhisper} />
+            <ChatPanel
+              view={view}
+              channel={chatChannel}
+              onChangeChannel={handleSelectChannel}
+              whisperPartnerId={whisperPartnerId}
+              onChangeWhisperPartnerId={setWhisperPartnerId}
+              onSendChat={onSendChat}
+              onSendWhisper={onSendWhisper}
+            />
           </section>
 
           <aside className="lg:col-span-3">
-            <DossierPanel view={view} initialSection="MATRIX" />
+            <DossierPanel
+              view={view}
+              initialSection="MATRIX"
+              onWhisperPlayer={(playerId) => openChatChannel('WHISPERS', playerId)}
+            />
           </aside>
         </div>
       </main>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (56px height) */}
+      {/* Mobile Docked Thumb-Zone Bottom Tab Bar — flex shrink-0 so it NEVER covers buttons above it */}
       <nav
         aria-label="Navigazione partita"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#0E1012]/94 backdrop-blur-md pb-safe"
+        className="lg:hidden shrink-0 z-40 border-t border-white/10 bg-[#0E1012]/95 backdrop-blur-md pb-safe"
       >
         <div className="grid grid-cols-4 h-14">
           {(
             [
-              {id: 'TABLE', label: 'Tavolo', icon: LayoutGrid},
+              {
+                id: 'TABLE',
+                label: 'Tavolo',
+                icon: LayoutGrid,
+                urgent: needsTableAction && mobileTab !== 'TABLE',
+              },
               {id: 'CHAT', label: 'Chat', icon: MessageSquare, badge: unreadChat},
-              {id: 'DOSSIER', label: 'Dossier', icon: Activity},
+              {
+                id: 'DOSSIER',
+                label: 'Dossier',
+                icon: Activity,
+                subtleBadge: eavesdropCount,
+              },
               {id: 'CHRONICLE', label: 'Cronaca', icon: BookOpen},
             ] as const
           ).map((item) => {
@@ -228,14 +349,33 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 type="button"
                 onClick={() => setMobileTab(item.id)}
                 className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 transition-colors relative cursor-pointer ${
-                  active ? 'text-[#E9D39D]' : 'text-[#848A95]'
+                  active ? 'text-[#E9D39D]' : 'text-[#848A95] active:text-white'
                 }`}
               >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-4 right-4 h-[2px] rounded-b bg-[#C9A45C]"
+                  />
+                )}
                 <div className="relative">
                   <Icon className="w-5 h-5" />
                   {'badge' in item && item.badge > 0 && (
                     <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#C94A4A] text-[10px] font-mono font-semibold text-white flex items-center justify-center tabular-nums">
                       {item.badge > 9 ? '9+' : item.badge}
+                    </span>
+                  )}
+                  {'subtleBadge' in item && item.subtleBadge > 0 && mobileTab !== 'DOSSIER' && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#A874D4] text-[10px] font-mono font-semibold text-white flex items-center justify-center tabular-nums">
+                      {item.subtleBadge > 9 ? '9+' : item.subtleBadge}
+                    </span>
+                  )}
+                  {'urgent' in item && item.urgent && (
+                    <span
+                      aria-label="Azione richiesta"
+                      className="absolute -top-1 -right-2 px-1 h-3.5 rounded-full bg-[#C9A45C] text-[9px] font-bold text-[#0E1012] flex items-center justify-center"
+                    >
+                      !
                     </span>
                   )}
                 </div>

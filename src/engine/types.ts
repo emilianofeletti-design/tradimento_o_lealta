@@ -29,9 +29,23 @@ export type TieBreakerMode = 'RUNOFF' | 'NO_BANISHMENT' | 'HIGHEST_SUSPICION';
 export type GmIntensity = 'CLASSIC' | 'STANDARD' | 'HIGH_TENSION';
 export type TacticsPreset = 'CLASSIC_CASTLE' | 'HIGH_PARANOIA' | 'BLITZ' | 'CUSTOM';
 
-export type MiniGameType = 'CIPHER' | 'GOBLET_MEMORY' | 'GOLD_SCALE';
+export type MiniGameType =
+  | 'CIPHER'
+  | 'GOBLET_MEMORY'
+  | 'GOLD_SCALE'
+  | 'VAULT_LOCK'
+  | 'LIAR_RIDDLE'
+  | 'CHRONICLE_QUIZ';
 export type ChallengeReward = 'SHIELD' | 'BONUS_POT' | 'SECRET_DOSSIER' | 'SPY_PERK';
 export type ChallengeMalus = 'HEAT_SPIKE' | 'POT_LOSS' | 'PUBLIC_ACCUSATION';
+
+export interface StoryArcInfo {
+  id: string;
+  title: string;
+  subtitle: string;
+  locationLabel: string;
+  openingHook: string;
+}
 
 export interface MiniGameChallenge {
   id: string;
@@ -54,6 +68,15 @@ export interface MiniGameChallenge {
   // GOLD_SCALE
   scaleQuestion?: string;
   scaleOptions?: {id: string; label: string; clue: string; isCorrect: boolean}[];
+  // VAULT_LOCK (3-digit combination lock with deductive clues)
+  lockClues?: string[];
+  lockSolution?: [number, number, number];
+  // LIAR_RIDDLE (Knights & Knaves / Alibi deduction)
+  riddleRule?: string;
+  riddleStatements?: {id: string; speaker: string; quote: string; isCorrect: boolean}[];
+  // CHRONICLE_QUIZ (Match-aware / deductive multiple choice)
+  quizQuestion?: string;
+  quizOptions?: {id: string; label: string; isCorrect: boolean}[];
 }
 
 export interface MiniGameResult {
@@ -116,6 +139,7 @@ export interface Player {
   name: string;
   initials: string;
   accentHex: string;
+  avatarId?: string;
   isBot: boolean;
   isHost: boolean;
   connected: boolean;
@@ -229,6 +253,9 @@ export interface RoomGameState {
   relationalDb: RelationalDatabase;
   chat: ChatMessage[];
   chronicle: ChronicleEntry[];
+  storyArc?: StoryArcInfo;
+  usedEventTitles?: string[];
+  usedMiniGameKeys?: string[];
   activeEvent: GmEvent | null;
   // Mini-game challenge active this round
   activeChallenge: MiniGameChallenge | null;
@@ -256,6 +283,7 @@ export interface ProjectedPlayer {
   name: string;
   initials: string;
   accentHex: string;
+  avatarId?: string;
   isBot: boolean;
   isHost: boolean;
   connected: boolean;
@@ -300,6 +328,7 @@ export interface ClientGameView {
   chat: ChatMessage[];
   whispers: WhisperMessage[];
   chronicle: ChronicleEntry[];
+  storyArc?: StoryArcInfo;
   activeEvent: GmEvent | null;
   runoffCandidates: string[] | null;
   canRecruitTonight: boolean;

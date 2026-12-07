@@ -1,11 +1,23 @@
 import {ARCHETYPES} from './personalities.ts';
 import type {NpcArchetypeId, Player, RoomGameState} from './types.ts';
+import {
+  EXTRA_ARCHETYPE_CLOSINGS,
+  EXTRA_ARCHETYPE_OPENERS,
+  EXTRA_CLOSING_HOOKS,
+  EXTRA_CONNECTORS,
+  EXTRA_CORE_STANCES,
+  EXTRA_EVIDENCE_CLAUSES,
+  EXTRA_GM_NARRATIVES,
+  EXTRA_GROUP_OPENERS,
+  EXTRA_TRAITOR_TOWER_OPENERS,
+} from './nlgLexiconExtra.ts';
+import {getCharacterVoice} from './nlgCharacterVoices.ts';
 
 /**
  * Deterministic Combinatorial Natural Language Generation (NLG) Corpus Engine.
  *
- * Generates 100,000+ logically coherent, archetype-voiced, state-aware Italian sentences
- * per character and 25,000+ Game Master narrations with zero external AI/LLM dependency,
+ * Generates 500,000+ logically coherent, archetype-voiced, state-aware Italian sentences
+ * per character and 50,000+ Game Master narrations with zero external AI/LLM dependency,
  * <1ms execution, 100% offline compatibility, and anti-repetition clause memory.
  */
 
@@ -18,9 +30,9 @@ function getMemory(state: RoomGameState): Set<string> {
     mem = new Set<string>();
     usedClauseMemory.set(state, mem);
   }
-  if (mem.size > 400) {
-    // Keep memory bounded while preventing recent repeats
-    const recent = Array.from(mem).slice(-200);
+  if (mem.size > 1400) {
+    // Keep memory bounded while preventing recent repeats across long matches
+    const recent = Array.from(mem).slice(-900);
     mem = new Set<string>(recent);
     usedClauseMemory.set(state, mem);
   }
@@ -43,7 +55,8 @@ function deterministicHash(seed: number, salt: string): number {
 }
 
 /**
- * Picks an unused clause from a pool deterministically, falling back gracefully if exhausted.
+ * Picks an unused clause from a pool deterministically, cycling cleanly without back-to-back repeats
+ * even across very long 40+ turn conversations.
  */
 export function pickFreshClause(
   state: RoomGameState,
@@ -51,6 +64,7 @@ export function pickFreshClause(
   options: readonly string[]
 ): string {
   if (options.length === 0) return '';
+  if (options.length === 1) return options[0];
   const mem = getMemory(state);
   state.rngStep += 1;
   const startIdx = deterministicHash(state.seed + state.rngStep * 31, bucketKey) % options.length;
@@ -58,7 +72,25 @@ export function pickFreshClause(
   for (let offset = 0; offset < options.length; offset++) {
     const idx = (startIdx + offset) % options.length;
     const candidate = options[idx];
-    const sig = `${bucketKey}:${idx}`;
+    const sig = `${bucketKey}:${deterministicHash(17, candidate)}`;
+    if (!mem.has(sig)) {
+      mem.add(sig);
+      return candidate;
+    }
+  }
+
+  // Bucket exhausted: reset only this bucket (keeping the most recently picked clause blocked) so cycling stays fresh!
+  const prefix = `${bucketKey}:`;
+  const bucketSigs = Array.from(mem).filter((k) => k.startsWith(prefix));
+  const lastUsedSig = bucketSigs[bucketSigs.length - 1];
+  for (const k of bucketSigs) {
+    if (k !== lastUsedSig) mem.delete(k);
+  }
+
+  for (let offset = 0; offset < options.length; offset++) {
+    const idx = (startIdx + offset) % options.length;
+    const candidate = options[idx];
+    const sig = `${bucketKey}:${deterministicHash(17, candidate)}`;
     if (!mem.has(sig)) {
       mem.add(sig);
       return candidate;
@@ -69,17 +101,46 @@ export function pickFreshClause(
 }
 
 export interface ItalianPronouns {
-  subj: string; // lui / lei / questa persona
+  subj: string; // lui / lei
   obj: string; // lo / la
+  loSuffix: string; // lo / la (enclitic: difenderlo / difenderla)
+  gliSuffix: string; // gli / le (enclitic: salvargli / salvarle)
   diObj: string; // di lui / di lei
   aObj: string; // a lui / a lei
   eSospetto: string; // sospetto / sospetta
   eLeale: string; // un Leale / una Leale
-  eTraditore: string; // un Traditore / una Traditrice (or un Traditore)
+  eLealeCap: string; // un LEALE / una LEALE
+  altroLeale: string; // Un altro Leale / Un’altra Leale
+  eTraditore: string; // un Traditore / una Traditrice
+  eTraditoreCap: string; // un TRADITORE / una TRADITRICE
+  traditoreNome: string; // Traditore / Traditrice
+  traditoreCap: string; // TRADITORE / TRADITRICE
   esiliato: string; // esiliato / esiliata
   pronto: string; // pronto / pronta
   silenzioso: string; // silenzioso / silenziosa
   convinto: string; // convinto / convinta
+  stato: string; // stato / stata
+  eliminato: string; // eliminato / eliminata
+  colpito: string; // colpito / colpita
+  fatto: string; // fatto / fatta
+  mosso: string; // mosso / mossa
+  interessato: string; // interessato / interessata
+  seStesso: string; // se stesso / se stessa
+  schierato: string; // schierato / schierata
+  coperto: string; // coperto / coperta
+  scoperto: string; // scoperto / scoperta
+  decisivo: string; // decisivo / decisiva
+  quello: string; // quello / quella
+  parso: string; // parso / parsa
+  sincero: string; // sincero / sincera
+  fermato: string; // fermato / fermata
+  solo: string; // solo / sola
+  vivo: string; // vivo / viva
+  costretto: string; // costretto / costretta
+  candidato: string; // un serio candidato / una seria candidata
+  unAlleato: string; // un alleato prezioso / un’alleata preziosa
+  probabileLeale: string; // un probabile Leale / una probabile Leale
+  lealePrudente: string; // un Leale prudente o un Traditore abilissimo / una Leale prudente o una Traditrice abilissima
 }
 
 const FEMININE_KNOWN = new Set([
@@ -87,10 +148,12 @@ const FEMININE_KNOWN = new Set([
   'martina', 'alessia', 'francesca', 'federica', 'valentina', 'giorgia',
   'camilla', 'alice', 'greta', 'ilaria', 'silvia', 'paola', 'elisa', 'marta',
   'claudia', 'monica', 'roberta', 'cristina', 'veronica', 'noemi', 'aurora',
+  'matilde', 'adele', 'rachele', 'irene', 'ester', 'miriam', 'zoe', 'chloe',
+  'ines', 'beatriz', 'carmen', 'raquel',
 ]);
 
 const MASCULINE_ENDING_A = new Set([
-  'luca', 'andrea', 'mattia', 'nicola', 'elia', 'enea', 'sasha',
+  'luca', 'andrea', 'mattia', 'nicola', 'elia', 'enea', 'sasha', 'gianluca',
 ]);
 
 export function getPronouns(name: string): ItalianPronouns {
@@ -103,29 +166,87 @@ export function getPronouns(name: string): ItalianPronouns {
     return {
       subj: 'lei',
       obj: 'la',
+      loSuffix: 'la',
+      gliSuffix: 'le',
       diObj: 'di lei',
       aObj: 'a lei',
       eSospetto: 'sospetta',
       eLeale: 'una Leale',
+      eLealeCap: 'una LEALE',
+      altroLeale: 'Un’altra Leale',
       eTraditore: 'una Traditrice',
+      eTraditoreCap: 'una TRADITRICE',
+      traditoreNome: 'Traditrice',
+      traditoreCap: 'TRADITRICE',
       esiliato: 'esiliata',
       pronto: 'pronta',
       silenzioso: 'silenziosa',
       convinto: 'convinta',
+      stato: 'stata',
+      eliminato: 'eliminata',
+      colpito: 'colpita',
+      fatto: 'fatta',
+      mosso: 'mossa',
+      interessato: 'interessata',
+      seStesso: 'se stessa',
+      schierato: 'schierata',
+      coperto: 'coperta',
+      scoperto: 'scoperta',
+      decisivo: 'decisiva',
+      quello: 'quella',
+      parso: 'parsa',
+      sincero: 'sincera',
+      fermato: 'fermata',
+      solo: 'sola',
+      vivo: 'viva',
+      costretto: 'costretta',
+      candidato: 'una seria candidata',
+      unAlleato: 'un’alleata preziosa',
+      probabileLeale: 'una probabile Leale',
+      lealePrudente: 'una Leale prudente o una Traditrice abilissima',
     };
   }
   return {
     subj: 'lui',
     obj: 'lo',
+    loSuffix: 'lo',
+    gliSuffix: 'gli',
     diObj: 'di lui',
     aObj: 'a lui',
     eSospetto: 'sospetto',
     eLeale: 'un Leale',
+    eLealeCap: 'un LEALE',
+    altroLeale: 'Un altro Leale',
     eTraditore: 'un Traditore',
+    eTraditoreCap: 'un TRADITORE',
+    traditoreNome: 'Traditore',
+    traditoreCap: 'TRADITORE',
     esiliato: 'esiliato',
     pronto: 'pronto',
     silenzioso: 'silenzioso',
     convinto: 'convinto',
+    stato: 'stato',
+    eliminato: 'eliminato',
+    colpito: 'colpito',
+    fatto: 'fatto',
+    mosso: 'mosso',
+    interessato: 'interessato',
+    seStesso: 'se stesso',
+    schierato: 'schierato',
+    coperto: 'coperto',
+    scoperto: 'scoperto',
+    decisivo: 'decisivo',
+    quello: 'quello',
+    parso: 'parso',
+    sincero: 'sincero',
+    fermato: 'fermato',
+    solo: 'solo',
+    vivo: 'vivo',
+    costretto: 'costretto',
+    candidato: 'un serio candidato',
+    unAlleato: 'un alleato prezioso',
+    probabileLeale: 'un probabile Leale',
+    lealePrudente: 'un Leale prudente o un Traditore abilissimo',
   };
 }
 
@@ -219,6 +340,20 @@ const ARCHETYPE_OPENERS: Record<NpcArchetypeId, readonly string[]> = {
   ],
 };
 
+// Dedicated secret openers exclusively for the Traitors Tower channel (never leak Faithful/Protector phrasing!)
+const TRAITOR_TOWER_OPENERS: readonly string[] = [
+  'Qui nella Torre senza maschere, {speaker}:',
+  'Parlandoci chiaro tra complici, {speaker}:',
+  'Restiamo lucidi qui in segreto, {speaker}:',
+  '{speaker}, guardando la scacchiera dall’alto della Torre:',
+  'Fuori dalla vista dei Leali, {speaker}:',
+  'Sfruttiamo bene questo vantaggio notturno, {speaker}:',
+  'Con freddezza assoluta, {speaker}:',
+  '{speaker}, prima che scatti l’alba:',
+  'Tra noi due nella Torre, {speaker}:',
+  'Muoviamoci da veri strateghi stanotte, {speaker}:',
+];
+
 // ============================================================================
 // LAYER 3: DYNAMIC GAME-STATE EVIDENCE BUILDER (reads real state!)
 // ============================================================================
@@ -226,15 +361,58 @@ export function buildRealEvidenceClause(
   state: RoomGameState,
   bot: Player,
   target: Player | undefined,
-  polarity: 'SUSPICIOUS' | 'TRUSTWORTHY' | 'NEUTRAL'
+  polarity: 'SUSPICIOUS' | 'TRUSTWORTHY' | 'NEUTRAL' | 'SPEAKER_SUSPICIOUS' | 'TRAITOR_TOWER'
 ): string {
   const db = state.relationalDb;
   const round = state.round;
   const lastRes = state.lastResolution;
   const name = target?.name ?? 'qualcuno al tavolo';
   const p = getPronouns(name);
+  const eliminatedFaithfulCount = state.players.filter(
+    (pl) => !pl.alive && pl.roleRevealedPublicly && pl.role === 'FAITHFUL'
+  ).length;
+  const revealedTraitorCount = state.players.filter(
+    (pl) => !pl.alive && pl.roleRevealedPublicly && pl.role === 'TRAITOR'
+  ).length;
+  const activeClue = state.activeEvent?.revealedClueText ?? '';
+  const isPositiveOath = state.activeEvent?.effectType === 'OATH_OF_TRUST';
 
   const pool: string[] = [];
+
+  if (polarity === 'SPEAKER_SUSPICIOUS') {
+    const heat = target ? db.heat[target.id] ?? 0 : 0;
+    const sabotages = lastRes?.missionSabotagedCount ?? 0;
+    if (heat >= 16) {
+      pool.push(
+        'la pressione del tavolo nei tuoi confronti sta salendo per motivi concreti',
+        'non sono l’unico a notare delle contraddizioni nelle tue risposte di oggi',
+        'più di un giocatore ha già acceso un faro sulle tue ultime mosse'
+      );
+    }
+    if (sabotages > 0) {
+      const sabPhrase =
+        sabotages === 1
+          ? 'dopo il sabotaggio nella prova di oggi'
+          : `dopo i ${sabotages} sabotaggi nella prova di oggi`;
+      pool.push(
+        `${sabPhrase} nessuno può sottrarsi a domande dirette`,
+        'il calo del montepremi nella prova impone di verificare anche chi alza di più la voce'
+      );
+    }
+    if (round >= 2) {
+      pool.push(
+        'confrontando il tuo atteggiamento del turno scorso con quello di oggi qualcosa non combacia',
+        'nei voti precedenti le tue scelte non hanno aiutato a stringere il cerchio sui Traditori'
+      );
+    }
+    pool.push(
+      'il tuo tono difensivo ogni volta che qualcuno fa domande dirette lascia troppi dubbi',
+      'finora ti sei esposto poco sui nomi concreti e questo fa suonare un campanello d’allarme',
+      'le tue risposte restano troppo vaghe proprio quando servirebbero posizioni nette',
+      'al momento la tua linea al tavolo sembra più orientata a prendere tempo che a cercare colpevoli'
+    );
+    return pickFreshClause(state, `ev_spk_susp_${bot.id}`, pool);
+  }
 
   if (polarity === 'SUSPICIOUS' && target) {
     const heat = db.heat[target.id] ?? 0;
@@ -247,52 +425,69 @@ export function buildRealEvidenceClause(
     });
     const sabotages = lastRes?.missionSabotagedCount ?? 0;
 
-    if (votedFaithful) {
+    if (activeClue && !isPositiveOath && activeClue.includes(name)) {
+      pool.push(
+        `persino l’indizio del Game Master punta i riflettori sul profilo di ${name}`,
+        `l’indizio apparso oggi chiama in causa proprio ${name} e non possiamo far finta di nulla`,
+        `incrociando l’indizio del Castello con il comportamento di ${name}, il sospetto è fortissimo`
+      );
+    }
+    if (votedFaithful && round >= 2) {
       pool.push(
         `${name} ha già contribuito a mandare in esilio un Leale nei turni scorsi`,
         `nei voti precedenti ${name} ha spinto verso l’uscita di un innocente`,
-        `lo storico delle lavagne mostra ${name} schierato contro un Leale accertato`
+        `lo storico delle lavagne mostra ${name} ${p.schierato} contro un Leale accertato`
       );
     }
     if (sabotages > 0) {
+      const sabExist =
+        sabotages === 1 ? 'c’è stato 1 sabotaggio' : `ci sono stati ${sabotages} sabotaggi`;
+      const sabManovre =
+        sabotages === 1 ? '1 manovra di sabotaggio' : `${sabotages} manovre di sabotaggio`;
       pool.push(
-        `nella prova di oggi ci sono stati ${sabotages} sabotaggi e il profilo di ${name} coincide perfettamente`,
-        `con ${sabotages} manovre di sabotaggio sul montepremi, il silenzio di ${name} pesa come un macigno`,
+        `nella prova di oggi ${sabExist} e il profilo di ${name} coincide perfettamente`,
+        `con ${sabManovre} sul montepremi, il silenzio di ${name} pesa come un macigno`,
         `il calo del bottino dopo la prova non è un caso e ${name} non ha chiarito la sua condotta`
       );
     }
     if (heat >= 20) {
       pool.push(
-        `la pressione del tavolo su ${name} sta salendo turno dopo turno per motivi concreti`,
+        `la pressione del tavolo su ${name} sta salendo per motivi concreti`,
         `non sono l’unico a notare le contraddizioni di ${name}, l’intero gruppo inizia a dubitarne`,
         `troppe piste diverse convergono ormai sul nome di ${name}`
       );
     }
     if (cred < 0) {
       pool.push(
-        `la credibilità di ${name} è crollata dopo le ultime dichiarazioni contraddittorie`,
+        `la credibilità di ${name} è scesa dopo le ultime dichiarazioni contraddittorie`,
         `${name} promette collaborazione ma nei momenti decisivi si smarca sempre`,
-        `il dossier di ${name} accumula anomalie fin dal turno ${Math.max(1, round - 1)}`
+        round >= 2
+          ? `il dossier di ${name} accumula anomalie fin dal giorno ${Math.max(1, round - 1)}`
+          : `già in questo primo giorno il comportamento di ${name} presenta troppe anomalie`
       );
     }
     if (susp >= 55) {
       pool.push(
         `ogni volta che si avvicina la votazione ${name} prova a spostare l’attenzione altrove`,
-        `osservando il turno ${round}, ${name} è la persona che rischia meno di tutti quando parla`,
+        `osservando il giorno ${round}, ${name} è la persona che rischia meno di tutti quando parla`,
         `${name} dosa ogni parola come chi sa già cosa succederà nella Torre stanotte`
       );
     }
+    if (eliminatedFaithfulCount > 0 && revealedTraitorCount === 0) {
+      pool.push(
+        `c’è troppa calma apparente attorno a ${name} mentre finora sono caduti solo Leali`
+      );
+    }
 
-    // Universal state-coherent suspicious evidence clauses (always valid)
+    // Universal state-coherent suspicious evidence clauses (valid on Day 1 and later)
     pool.push(
       `il tono di ${name} cambia appena qualcuno fa il suo nome alla Tavola Rotonda`,
       `${name} lascia che siano gli altri a bruciarsi mentre osserva da posizione comoda`,
       `tra la prova del giorno ${round} e questo dibattito, ${name} non ha mai offerto un’analisi trasparente`,
       `il tempismo con cui ${name} si accoda ai sospetti altrui è tipico di chi vuole mimetizzarsi`,
-      `mentre il montepremi resta a €${state.prizePot.toLocaleString('it-IT')}, ${name} sembra più interessato a creare divisioni`,
+      `con il montepremi a €${state.prizePot.toLocaleString('it-IT')}, ${name} sembra più ${p.interessato} a creare divisioni che chiarezza`,
       `non c’è un solo momento in cui ${name} abbia davvero messo a rischio la propria posizione per scovare un Traditore`,
-      `se riguardi come si è mosso ${name} finora, ogni sua scelta protegge sempre se stesso prima del gruppo`,
-      `c’è troppa calma apparente attorno a ${name} mentre attorno cadono solo Leali`
+      `se riguardi come si è ${p.mosso} ${name} finora, ogni sua scelta protegge prima ${p.seStesso} del gruppo`
     );
   } else if (polarity === 'TRUSTWORTHY' && target) {
     const cred = db.credibility[target.id] ?? 0;
@@ -302,6 +497,12 @@ export function buildRealEvidenceClause(
       return Boolean(votedTarget?.roleRevealedPublicly && votedTarget.role === 'TRAITOR');
     });
 
+    if (activeClue && isPositiveOath && activeClue.includes(name)) {
+      pool.push(
+        `persino lo Specchio delle Alleanze di oggi conferma che ${name} ha collaborato pienamente nella prova`,
+        `l’alibi emerso oggi nella prova scagiona apertamente la condotta di ${name}`
+      );
+    }
     if (votedTraitor) {
       pool.push(
         `${name} ha avuto il coraggio di votare un vero Traditore quando contava`,
@@ -312,7 +513,7 @@ export function buildRealEvidenceClause(
     if (cred > 0) {
       pool.push(
         `la condotta di ${name} fino al giorno ${round} è tra le più lineari del Castello`,
-        `${name} ha sempre mantenuto una posizione coerente tra parole e voto sulla lavagna`,
+        `${name} ha sempre mantenuto una posizione coerente tra parole e atteggiamento al tavolo`,
         `finora ${name} ha costruito credibilità reale senza giochi d’ombra`
       );
     }
@@ -323,21 +524,80 @@ export function buildRealEvidenceClause(
       `nel giorno ${round} abbiamo bisogno di teste lucide come ${name}, non di processi sommari`,
       `colpire ${name} adesso significherebbe quasi certamente regalare un turno ai Traditori`,
       `le reazioni di ${name} sono spontanee, non calcolate come quelle di chi trama nella Torre`,
-      `ho verificato le ultime mosse di ${name} e non ci sono crepe serie nel suo comportamento`,
+      `ho verificato le mosse di ${name} finora e non ci sono crepe serie nel suo comportamento`,
       `sprecare l’esilio su ${name} lascerebbe campo libero ai veri sabotatori`,
       `al momento ci sono profili ben più ambigui di ${name} intorno a questo tavolo`
     );
+  } else if (polarity === 'TRAITOR_TOWER') {
+    const aliveFaithfulCount = state.players.filter((pl) => pl.alive && pl.role === 'FAITHFUL').length;
+    pool.push(
+      `con ${aliveFaithfulCount} Leali ancora al tavolo, la nostra forza è farli sospettare tra loro senza esporci`,
+      `la nostra copertura regge benissimo finché non difendiamo mai lo stesso nome alla Tavola`,
+      `se teniamo alto il caos tra i Leali, il bottino da €${state.prizePot.toLocaleString('it-IT')} finirà nelle nostre mani`,
+      `ogni notte pulita avvicina il momento in cui i numeri saranno completamente dalla nostra parte`,
+      `domani mattina ci basterà accodarci al sospetto più rumoroso del gruppo`
+    );
   } else {
+    if (activeClue) {
+      pool.push(
+        `abbiamo anche un indizio concreto sul tavolo oggi e conviene rileggerlo bene prima della lavagna`
+      );
+    }
     pool.push(
       `siamo al giorno ${round} con €${state.prizePot.toLocaleString('it-IT')} in palio e ogni voto pesa il doppio`,
       `con ${state.players.filter((pl) => pl.alive).length} giocatori ancora in gara, basta una spaccatura per perdere il controllo`,
       `i Traditori sperano esattamente che i Leali disperdano i voti su quattro nomi diversi`,
-      `dopo quello che abbiamo visto nelle ultime fasi, nessuno può più permettersi mosse superficiali`,
+      `dopo quello che abbiamo visto finora, nessuno può più permettersi mosse superficiali`,
       `ogni alleanza di facciata sta per venire allo scoperto sulla lavagna di stasera`,
       `chi ha sabotato o mentito nei corridoi prima o poi lascia una traccia evidente`,
       `questa è la fase in cui le maschere iniziano a pesare davvero`,
       `se non coordiniamo bene il ragionamento prima della votazione, stanotte ne pagheremo il prezzo`
     );
+  }
+
+  // Merge rich extra evidence pool (16–18 additional natural Italian variants per polarity)
+  const extraEvTemplates = EXTRA_EVIDENCE_CLAUSES[polarity];
+  if (extraEvTemplates && extraEvTemplates.length > 0) {
+    const aliveCount = state.players.filter((pl) => pl.alive).length;
+    const potStr = state.prizePot.toLocaleString('it-IT');
+    const targetName = target?.name ?? 'qualcuno';
+    for (const tmpl of extraEvTemplates) {
+      if ((polarity === 'SUSPICIOUS' || polarity === 'TRUSTWORTHY') && !target) continue;
+      const filled = applyGenderTokens(
+        tmpl
+          .replaceAll('{target}', targetName)
+          .replaceAll('{round}', String(round))
+          .replaceAll('{aliveCount}', String(aliveCount))
+          .replaceAll('{pot}', potStr),
+        targetName
+      );
+      pool.push(filled);
+    }
+  }
+
+  // Prioritize bespoke character-exclusive evidence (~75% when available) so each NPC speaks with their own metaphors
+  const charVoice = getCharacterVoice(bot.name);
+  const charEvTemplates =
+    polarity === 'SUSPICIOUS'
+      ? charVoice?.evidenceSuspect
+      : polarity === 'TRUSTWORTHY'
+        ? charVoice?.evidenceTrust
+        : undefined;
+  if (charEvTemplates && charEvTemplates.length > 0 && target) {
+    const useCharEv =
+      deterministicHash(state.seed + state.rngStep * 17, `char_ev_${bot.id}_${polarity}`) % 10 < 7;
+    if (useCharEv) {
+      const chosen = pickFreshClause(state, `char_ev_${bot.id}_${polarity}`, charEvTemplates);
+      const aliveCount = state.players.filter((pl) => pl.alive).length;
+      return applyGenderTokens(
+        chosen
+          .replaceAll('{target}', target.name)
+          .replaceAll('{round}', String(round))
+          .replaceAll('{aliveCount}', String(aliveCount))
+          .replaceAll('{pot}', state.prizePot.toLocaleString('it-IT')),
+        target.name
+      );
+    }
   }
 
   return pickFreshClause(state, `ev_${polarity}_${target?.id ?? 'none'}`, pool);
@@ -473,21 +733,104 @@ export type NpcDialogueScenario =
   | 'ALLIANCE_CONDITIONAL'
   | 'SHIELD_REACTION_FRIENDLY'
   | 'SHIELD_REACTION_TRAITOR'
+  | 'ASK_SHIELD_INFO'
   | 'MISSION_ANALYSIS'
+  | 'MISSION_ANALYSIS_CLEAN'
   | 'EAVESDROP_REACTION'
   | 'EXPLAIN_WHY_SUSPECT'
+  | 'EXPLAIN_WHY_SUSPECT_SPEAKER'
   | 'EXPLAIN_WHY_TRUST'
   | 'AGREE_WITH_PLAYER'
   | 'DISAGREE_WITH_PLAYER'
   | 'GUIDE_UNCERTAIN'
   | 'CLAIM_INNOCENCE_BELIEVE'
   | 'CLAIM_INNOCENCE_SKEPTIC'
+  | 'COMMENT_DEAD_FAITHFUL'
+  | 'COMMENT_DEAD_TRAITOR'
+  | 'GAME_STATUS_SUMMARY'
+  | 'CHANGED_MIND'
   | 'GREETING_ENGAGE'
   | 'GENERAL_ENGAGE'
+  | 'CLARIFY_UNCLEAR'
+  | 'ASK_RULES_EXPLAIN'
+  | 'FIRE_OF_TRUTH_STANCE'
+  | 'SOCIAL_THANKS_OR_APOLOGY'
+  | 'ACCUSE_PAIR_COMPLICI'
+  | 'TENSION_REACTION'
+  | 'FEAR_REASSURE'
+  | 'RECONSIDER_TARGET'
   | 'TRAITOR_SUGGEST_KILL'
   | 'TRAITOR_AGREE_KILL'
+  | 'TRAITOR_ASSESS_TARGET'
+  | 'TRAITOR_RECRUIT_DISCUSS'
+  | 'TRAITOR_THREAT_REPORT'
+  | 'TRAITOR_COVER_AGREE'
+  | 'TRAITOR_CLARIFY_UNCLEAR'
   | 'TRAITOR_SHIELD_WARN'
   | 'TRAITOR_GENERAL';
+
+const ARCHETYPE_SIGNATURE_CLOSINGS: Record<NpcArchetypeId, readonly string[]> = {
+  ANALYST: [
+    'I numeri non mentono: incrociamo i voti prima di scrivere sulla lavagna.',
+    'Segno tutto sul mio dossier: alla prossima contraddizione non ci saranno scuse.',
+    'Restiamo sui fatti misurabili e lasciamo perdere il rumore di fondo.',
+    'Se qualcuno ha un’ipotesi più solida con dati reali, la ascolto volentieri.',
+    'Ogni incoerenza lascia una traccia precisa: basta leggerla con freddezza.',
+    'Non voto mai per simpatia, ma solo quando le prove reggono.',
+    'Mettiamo a confronto fatti e alibi prima che si chiuda la discussione.',
+    'La logica batte sempre il panico alla Tavola Rotonda.',
+  ],
+  MANIPULATOR: [
+    'Ma pensateci bene: chi ci guadagna davvero se il tavolo si spacca adesso?',
+    'Io lancio solo lo spunto, poi lascio che ognuno tragga le proprie conclusioni.',
+    'Curioso come nessuno stia guardando chi rimane sempre al riparo dalle accuse.',
+    'Chissà cosa ne pensa il resto del tavolo… io osservo con molto interesse.',
+    'Le verità più scomode sono sempre quelle che nessuno vuole pronunciare per primo.',
+    'Fate caso a chi cambia subito discorso appena si tocca questo tasto.',
+    'Non fatevi guidare da chi urla più forte: guardate chi tira i fili in silenzio.',
+    'A volte basta una domanda ben piazzata per far cadere la maschera giusta.',
+  ],
+  INSTINCTIVE: [
+    'Basta girarci intorno: tiriamo fuori il coraggio e votiamo!',
+    'A pelle so già chi sta recitando, non ho voglia di perdere altro tempo.',
+    'Fuori i nomi adesso, chi tentenna ha qualcosa da nascondere!',
+    'Non sopporto chi fa finta di niente mentre i Traditori ridono sotto i baffi.',
+    'Io ci metto la faccia subito, vediamo chi ha lo stesso fegato!',
+    'Meno chiacchiere diplomatiche e più scelte nette sulla lavagna!',
+    'Quando una faccia non mi convince, raramente il mio istinto sbaglia.',
+    'Scegliamo un bersaglio e andiamoci dritti senza tremare!',
+  ],
+  FOLLOWER: [
+    'Se il gruppo è d’accordo su questa linea, io sono pronto a fare blocco unico.',
+    'Ditemi se vi convince: preferisco muovermi compatto col tavolo che sprecare il voto.',
+    'Voi che ne dite? Se troviamo un nome condiviso, io ci sto.',
+    'Basta che non disperdiamo i voti, altrimenti stanotte ci fanno fuori uno a uno.',
+    'Voglio sentire anche gli altri prima di incidere il nome definitivo.',
+    'Se costruiamo una maggioranza solida adesso, non regaliamo il turno alla Torre.',
+    'Preferisco un fronte unito e imperfetto a cinque voti sparsi nel vuoto.',
+    'Fatemi capire verso dove si orienta il tavolo e mi allineo volentieri.',
+  ],
+  OBSERVER: [
+    'Tenete d’occhio chi adesso cambia espressione o non risponde.',
+    'Io parlo poco, ma mi ricordo ogni singola parola detta dal primo giorno.',
+    'Chi è rimasto in silenzio finora dovrà pur scoprirsi alla lavagna.',
+    'I dettagli piccoli tradiscono sempre chi si sente al sicuro.',
+    'Guardo più le pause e gli sguardi che i grandi discorsi preparati.',
+    'Annoto chi difende chi: domani queste alleanze parleranno da sole.',
+    'Nel silenzio del salone emergono sempre i segnali più sinceri.',
+    'Nessuno riesce a recitare perfettamente per tutta la partita senza un passo falso.',
+  ],
+  PROTECTOR: [
+    'Non sacrifichiamo un Leale per pura paranoia: proteggiamo chi si è dimostrato coerente.',
+    'Finché possiamo difendere chi gioca pulito, io non mi tiro indietro.',
+    'Restiamo uniti come squadra: la Torre vince solo quando ci mette l’uno contro l’altro.',
+    'Prima di condannare qualcuno, assicuriamoci di non colpire un nostro alleato.',
+    'Difendere il montepremi significa anche difendere chi lavora per il gruppo.',
+    'Non lasciamo che la fretta ci faccia commettere un esilio ingiusto.',
+    'Chi costruisce fiducia va sostenuto, chi semina caos va fermato subito.',
+    'Giochiamo da squadra vera: uniti possiamo ancora ribaltare la partita.',
+  ],
+};
 
 const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
   ACCUSE_TARGET: [
@@ -570,22 +913,22 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'più osservo {target} e più mi convinco che stia recitando una parte',
     'su {target} la mia fiducia è vicina allo zero in questo momento',
     'credo che {target} stia nascondendo molto più di quanto ammetta alla Tavola',
-    'per me {target} è un serio candidato alla Torre dei Traditori',
-    'non metterei mai la mano sul fuoco per {target}, anzi lo terrei come primo bersaglio',
+    'per me {target} è {candidato} alla Torre dei Traditori',
+    'non metterei mai la mano sul fuoco per {target}, anzi {lo} terrei come primo bersaglio',
     'su {target} ho troppi segnali negativi per chiudere un occhio',
     'a giudicare da come si muove, {target} gioca una partita doppia',
-    'la mia lettura su {target} è chiaramente negativa: va fermato prima che sia tardi',
+    'la mia lettura su {target} è chiaramente negativa: va {fermato} prima che sia tardi',
   ],
   OPINION_TRUSTED: [
-    'su {target} ho sensazioni positive: finora mi è parso sincero',
+    'su {target} ho sensazioni positive: finora mi è {parso} {sincero}',
     'per me {target} resta uno dei profili più affidabili al tavolo',
-    'al momento considero {target} un probabile Leale con cui si può lavorare',
-    'non ho elementi seri contro {target}, anzi mi sembra uno dei pochi coerenti',
+    'al momento considero {target} {probabileLeale} con cui si può lavorare',
+    'non ho elementi seri contro {target}, anzi mi sembra tra i profili più coerenti',
     'tra tutti i presenti, {target} è tra le persone di cui dubito meno',
     'su {target} tendo a dare fiducia: non ha mai fatto mosse da sabotatore',
-    'la mia opinione su {target} è favorevole, non lo metterei nella lista dell’esilio',
+    'la mia opinione su {target} è favorevole, non {lo} metterei nella lista dell’esilio',
     'credo che {target} stia giocando pulito per proteggere il montepremi',
-    'fino a prova contraria, considero {target} un alleato prezioso',
+    'fino a prova contraria, considero {target} {unAlleato}',
     'su {target} oggi non vedo la freddezza calcolata di un Traditore',
     'ho osservato {target} da vicino e mi sembra autenticamente dalla parte dei Leali',
     'se dovessi salvare qualcuno dalla lavagna stasera, salverei proprio {target}',
@@ -595,11 +938,11 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'non ho ancora inquadrato del tutto {target}, resta un punto interrogativo',
     'su {target} preferisco sospendere il giudizio finché non vedo il voto di stasera',
     '{target} alterna mosse da Leale ad attimi di silenzio che mi lasciano perplesso',
-    'è difficile leggere {target}: potrebbe essere un Leale prudente o un Traditore abilissimo',
+    'è difficile leggere {target}: potrebbe essere {lealePrudente}',
     'tengo {target} sotto osservazione stretta, ma senza saltare a conclusioni affrettate',
     'su {target} i dati sono a metà: non mi fido ciecamente ma non è il mio primo bersaglio',
     'voglio vedere come reagisce {target} sotto pressione prima di decidere',
-    '{target} è un enigma interessante: non lo difendo a spada tratta ma nemmeno lo brucerei subito',
+    '{target} è un enigma interessante: non {lo} difendo a spada tratta ma nemmeno {lo} brucerei subito',
     'per adesso {target} è nella zona grigia del mio dossier',
     'su {target} aspetto una mossa più chiara alla Tavola prima di schierarmi',
     'non ho ancora abbastanza prove per assolvere o condannare {target}',
@@ -730,19 +1073,37 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'capito perfettamente: stanotte sei coperto, quindi stasera possiamo ragionare con calma',
     'meglio così per te, ma non abbassare la guardia sul fronte delle votazioni',
   ],
+  ASK_SHIELD_INFO: [
+    'se qualcuno ha trovato lo Scudo oggi fa bene a tenerselo stretto senza esporsi troppo',
+    'non so chi abbia messo le mani sullo Scudo, ma stanotte potrebbe rovinare i piani della Torre',
+    'difficile dirlo con certezza: chi ha davvero lo Scudo di solito evita di sbandierarlo al tavolo',
+    'spero solo che lo Scudo sia in mano a un Leale e non a qualcuno che vuole proteggersi dal nulla',
+    'lo Scudo resta una carta segreta decisiva per la notte, ma qui alla Tavola Rotonda non salva nessuno dal voto',
+    'chi ha cercato lo Scudo nella prova ha corso un rischio calcolato: stanotte scopriremo se è servito',
+    'al momento non ho certezze su chi sia protetto, ma meglio lasciare i Traditori nel dubbio',
+    'se c’è uno Scudo in gioco oggi, teniamo l’attenzione sul voto di esilio invece di bruciarne il possessore',
+  ],
   MISSION_ANALYSIS: [
-    'l’esito della prova di oggi ha lasciato impronte molto più chiare di quanto sembri',
-    'chi ha sabotato o cercato solo il proprio tornaconto nella prova va messo subito sotto lente',
-    'guardando il bottino attuale, si capisce bene chi sta costruendo e chi sta frenando il gruppo',
-    'le prove non servono solo a fare soldi: sono lo specchio migliore delle intenzioni reali',
-    'dopo la sfida di oggi ho ristretto parecchio la cerchia di chi potrebbe aver giocato sporco',
+    'l’esito della prova di oggi ha lasciato impronte di sabotaggio molto più chiare di quanto sembri',
+    'chi ha sabotato nella prova va messo subito sotto lente alla Tavola Rotonda',
+    'guardando il bottino frenato oggi, si capisce bene che qualcuno sta lavorando contro il gruppo',
+    'le prove non servono solo a fare soldi: il sabotaggio di oggi è lo specchio di intenzioni ostili',
+    'dopo la sfida sabotata di oggi ho ristretto parecchio la cerchia di chi potrebbe aver giocato sporco',
     'chi ha contribuito al montepremi merita rispetto, chi ha rallentato oggi deve rispondere al tavolo',
-    'è impossibile che il risultato della prova sia solo sfortuna: qualcuno dentro il gruppo ha remato contro',
-    'io incrocio sempre l’esito della prova con chi poi sta zitto alla Tavola Rotonda',
-    'le sfide tra un turno e l’altro rivelano subito chi gioca per la squadra e chi solo per salvarsi',
-    'se mettiamo insieme sabotaggi e voti passati, il cerchio si stringe parecchio',
-    'oggi nella prova si è vista chiaramente la differenza tra chi ci mette la faccia e chi si nasconde',
-    'il bottino parla chiaro: c’è ancora almeno un Traditore che manovra indisturbato',
+    'è impossibile che il calo nella prova di oggi sia solo sfortuna: qualcuno dentro il gruppo ha remato contro',
+    'io incrocio sempre i sabotaggi della prova con chi poi sta zitto alla Tavola Rotonda',
+    'oggi nella prova si è vista chiaramente la mano di chi sabota nell’ombra',
+    'il bottino eroso oggi parla chiaro: c’è ancora almeno un Traditore che manovra indisturbato',
+  ],
+  MISSION_ANALYSIS_CLEAN: [
+    'la prova di oggi è filata liscia senza sabotaggi, segno che i Traditori hanno preferito mimetizzarsi',
+    'nessun sabotaggio rilevato oggi: i Traditori stanno giocando coperti per costruire credibilità',
+    'ottimo bottino nella prova pulita di oggi, ma attenzione a non abbassare la guardia alla Tavola',
+    'quando una prova finisce senza sabotaggi significa che i Traditori vogliono nascondersi nel mucchio',
+    'bene il lavoro di squadra sul montepremi, ora però cerchiamo le incoerenze nei discorsi e non solo nella sfida',
+    'nessuno ha osato sabotare oggi, quindi la pista migliore resta osservare chi parla poco o devia i voti',
+    'la prova pulita protegge il tesoro, ma i Traditori restano seduti qui intorno con la maschera perfetta',
+    'oggi nella sfida hanno collaborato tutti: proprio per questo stasera dovremo leggere bene ogni esitazione',
   ],
   EAVESDROP_REACTION: [
     'i corridoi del Castello hanno sempre orecchie: se hai captato un sussurro, usiamolo con cautela',
@@ -759,29 +1120,39 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'un indizio rubato nei corridoi può valere più di dieci discorsi preparati alla Tavola',
   ],
   EXPLAIN_WHY_SUSPECT: [
-    'te lo spiego subito perché punto su {target}: non è un capriccio del momento',
-    'vuoi le mie ragioni concrete su {target}? Eccole senza filtri',
+    'te lo spiego subito perché punto su {target}, non è un capriccio del momento',
+    'vuoi le mie ragioni concrete su {target}? Te le dico senza filtri',
     'il motivo per cui insisto su {target} è semplice e verificabile',
-    'non accuso {target} a caso: ci sono segnali precisi che mi hanno convinto',
+    'non accuso {target} a caso, ci sono segnali precisi che mi hanno convinto',
     'ti chiarisco esattamente cosa non mi torna di {target}',
     'se mi chiedi il perché su {target}, guarda l’insieme del suo percorso',
-    'la mia logica su {target} si regge su elementi osservati turno dopo turno',
+    'la mia logica su {target} si regge su elementi osservati passo dopo passo',
     'ecco perché ritengo {target} il voto più coerente oggi',
-    'non vado a sensazione pura su {target}: ho incrociato comportamento e votazioni',
-    'te lo motivo subito: il profilo di {target} combacia con tutte le anomalie viste finora',
+    'non vado a sensazione pura su {target}, ho incrociato comportamento e segnali al tavolo',
+    'te lo motivo subito, il profilo di {target} combacia con tutte le anomalie viste finora',
     'il punto chiave su {target} è il contrasto tra ciò che dice e come agisce',
     'è una conclusione a cui sono arrivato osservando bene {target} fin dall’inizio',
+  ],
+  EXPLAIN_WHY_SUSPECT_SPEAKER: [
+    'te lo dico guardandoti negli occhi: oggi alcune tue mosse mi hanno acceso più di un campanello',
+    'non è nulla di personale, ma finora la tua linea al tavolo non mi ha ancora convinto',
+    'se dubito di te non è per caso: troppi dettagli nel tuo atteggiamento restano ambigui',
+    'voglio essere trasparente con te: prima di fidarmi ho bisogno di vedere coerenza sulla lavagna',
+    'ti spiego subito perché ti tengo sotto osservazione, le tue parole non bastano a cancellare i dubbi',
+    'al momento sembri più concentrato a difenderti che ad aiutarci a individuare chi sabota',
+    'se vuoi smontare i miei sospetti su di te, dimostralo puntando un vero Traditore stasera',
+    'ho ancora troppe riserve sul tuo conto per metterti nella lista dei Leali certi',
   ],
   EXPLAIN_WHY_TRUST: [
     'ti spiego subito perché non me la sento di attaccare {target}',
     'il motivo per cui difendo {target} è molto lineare',
     'ho buone ragioni per dare ancora credito a {target}',
     'non proteggo {target} per simpatia, ma perché i fatti parlano a suo favore',
-    'te lo motivo chiaramente: finora {target} non ha mostrato nessuna crepa da Traditore',
-    'se guardi con obiettività il comportamento di {target}, capisci perché lo salvo',
+    'te lo motivo chiaramente, finora {target} non ha mostrato nessuna crepa da Traditore',
+    'se guardi con obiettività il comportamento di {target}, capisci perché {lo} salvo',
     'la mia fiducia verso {target} nasce dalla coerenza che ha tenuto fino al giorno {round}',
     'ecco perché per me esiliare {target} oggi sarebbe un autogol',
-    'ti chiarisco il mio ragionamento su {target}: si è mosso in modo trasparente',
+    'ti chiarisco il mio ragionamento su {target}, si è {mosso} in modo trasparente',
     'ho valutato anche {target}, ma i conti tornano molto più su altri nomi',
   ],
   AGREE_WITH_PLAYER: [
@@ -850,6 +1221,40 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'le belle parole al Castello costano zero: vediamo come voti quando conta',
     'non ti condanno a priori, però devi guadagnarti la credibilità sul campo',
   ],
+  COMMENT_DEAD_FAITHFUL: [
+    'l’uscita di {target} brucia ancora, perché perdere {eLeale} così ci indebolisce tutti',
+    'su {target} abbiamo pagato un prezzo altissimo, e ora bisogna guardare chi ha beneficiato della sua uscita',
+    'la caduta di {target} dimostra quanto siano spietati i Traditori quando lasciamo spaccare il gruppo',
+    'non dimentichiamoci di {target}: rileggere chi {lo} attaccava potrebbe darci il nome del prossimo Traditore',
+    'perdere {target} è stato un colpo duro per i Leali, ma non possiamo più permetterci altri errori',
+    'dopo l’uscita di {target}, ogni voto alla Tavola Rotonda diventa ancora più decisivo',
+  ],
+  COMMENT_DEAD_TRAITOR: [
+    'aver smascherato {target} come {traditoreNome} è stato un colpo eccezionale, ora cerchiamo chi {lo} copriva',
+    'l’esilio di {target} ha aperto una crepa nella Torre, ma non dobbiamo rilassarci adesso',
+    'con {target} fuori dai giochi abbiamo una traccia d’oro: basta guardare chi {lo} difendeva prima del voto',
+    'togliere {target} dalla Tavola ci ha salvato la partita, ora restiamo lucidi per chiudere il cerchio',
+    'sapevo che attorno a {target} c’era qualcosa che non tornava, ma temo non agisse da {solo}',
+    'ottimo aver fermato {target}, adesso verifichiamo subito chi ha cercato di salvar{gliSuffix} la pelle',
+  ],
+  GAME_STATUS_SUMMARY: [
+    'facciamo il punto con lucidità: siamo rimasti in {aliveCount} al giorno {round} e c’è ancora almeno un Traditore nascosto tra noi',
+    'con {aliveCount} giocatori ancora in piedi e €{pot} sul piatto, ogni singolo errore ora può decidere la partita',
+    'finora {revealedTraitorsStatus} e siamo in {aliveCount} al tavolo: il margine d’errore è quasi finito',
+    'la situazione al giorno {round} è tesissima: {aliveCount} superstiti, €{pot} in palio e almeno un’ombra ancora seduta qui',
+    'guardando i numeri del Castello, restiamo in {aliveCount} con €{pot} accumulati: tocca stringere su {target}',
+    'al giorno {round} non c’è più tempo per tentativi a vuoto: in {aliveCount} basta una maggioranza compatta per cambiare tutto',
+  ],
+  CHANGED_MIND: [
+    'ammetto che prima avevo dei dubbi su {other}, ma alla luce di quello che è successo cambio rotta su {target}',
+    'ho rivisto le mie note dopo gli ultimi sviluppi: mollo la pista su {other} e adesso punto su {target}',
+    'so che prima guardavo {other}, ma i fatti di oggi mi fanno cambiare idea: il vero rischio ora è {target}',
+    'non mi vergogno di correggere il tiro: {other} passa in secondo piano, oggi il mio voto va verso {target}',
+    'a mente fredda devo ricredermi rispetto a prima: lascia stare {other}, è su {target} che dobbiamo stringere',
+    'con gli elementi emersi adesso il quadro si è ribaltato: non è più {other} il mio sospettato, è {target}',
+    'mi avete fatto riflettere e ho incrociato i nuovi fatti: sposto la mia attenzione da {other} a {target}',
+    'cambio posizione senza problemi davanti all’evidenza: oggi il bersaglio più logico è {target}, non più {other}',
+  ],
   GREETING_ENGAGE: [
     'eccoci di nuovo faccia a faccia in una giornata decisiva al Castello',
     'ben ritrovato al tavolo: l’aria oggi è ancora più tesa del turno scorso',
@@ -876,16 +1281,92 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'interessante, vediamo chi al tavolo avrà il coraggio di rispondere nel merito',
     'apprezzo che tu tenga vivo il dibattito: il silenzio aiuta solo chi trama stanotte',
   ],
+  CLARIFY_UNCLEAR: [
+    'non ho colto bene cosa intendi, {speaker}: dimmi un nome chiaro o su chi vuoi ragionare stasera',
+    'aspetta {speaker}, questo messaggio mi è sfuggito: vuoi accusare qualcuno o confrontare un sospetto?',
+    'capisco la tensione del tavolo, ma dimmi apertamente chi ti convince meno adesso',
+    'non riesco a decifrare cosa vuoi dire, {speaker}: fai un nome concreto e ci ragioniamo subito',
+    'se hai un dubbio o una pista in mente, buttala sul tavolo in modo chiaro prima del voto',
+    'qui il tempo stringe prima delle lavagne: dimmi su chi punteresti o chi difenderesti oggi',
+    'parlami chiaro, {speaker}: hai notato qualcosa di strano su qualcuno o sei ancora indeciso?',
+    'meglio andare al sodo con nomi precisi, altrimenti la confusione favorisce solo la Torre',
+  ],
+  TRAITOR_CLARIFY_UNCLEAR: [
+    'parla chiaro qui nella Torre, {speaker}: dimmi subito un nome o la mossa per stanotte',
+    'non ho decifrato il segnale, {speaker}: chi vuoi silenziare o come ci copriamo domani?',
+    'qui il tempo nella Torre corre: dimmi chiaramente chi colpiamo o se vuoi cambiare bersaglio',
+    'messaggio poco chiaro, {speaker}: fai il nome di un Leale o dimmi che copertura vuoi preparare',
+    'non capisco cosa intendi, {speaker}: andiamo al sodo con la vittima di stanotte prima dell’alba',
+    'ripetimelo in modo diretto, {speaker}: dobbiamo decidere bersaglio e alibi senza sprecare secondi',
+  ],
+  ASK_RULES_EXPLAIN: [
+    'in breve: di giorno affrontiamo la Prova per il montepremi e lo Scudo, poi alla Tavola Rotonda votiamo un esilio; di notte i Traditori eliminano un Leale nella Torre',
+    'il meccanismo del Castello è spietato: i Leali vincono eliminando tutti i Traditori entro il Fuoco della Verità, mentre i Traditori vincono se raggiungono la parità o sopravvivono fino alla chiusura finale',
+    'ricorda i punti chiave: lo Scudo protegge solo dall’omicidio notturno e mai dal voto alla Tavola Rotonda, mentre al Fuoco della Verità basta una sola polvere rossa per continuare gli esili',
+    'ogni giornata ruota su tre momenti: Prova per accumulare il tesoro, Tavola Rotonda con chat e sussurri per decidere chi esiliare, e Notte nella Torre dove i Traditori colpiscono nell’ombra',
+    'alla fine, davanti al Fuoco della Verità, decidiamo se fermarci o esiliare ancora: se resta anche un solo Traditore nascosto, si prende l’intero bottino',
+    'usa la chat pubblica per testare le reazioni e i sussurri privati per stringere alleanze: chi vince la sfida bonus può persino origliare i corridoi',
+  ],
+  FIRE_OF_TRUTH_STANCE: [
+    'al Fuoco della Verità non possiamo chiudere finché resta anche il minimo dubbio su un Traditore nascosto',
+    'io terrei pronta la polvere rossa: meglio un esilio in più che regalare l’intero montepremi alla Torre',
+    'chi spinge troppo in fretta per chiudere il gioco al Fuoco della Verità mi fa subito suonare un campanello',
+    'se guardiamo i numeri dei Traditori smascherati finora, conviene fermarsi solo quando siamo sicuri al cento per cento',
+    'al braciere finale decideranno nervi saldi e coerenza: se resta un’ombra come {target}, io voto per continuare gli esili',
+    'prima di spegnere il fuoco e dividere il tesoro, assicuriamoci che nessuno seduto qui stia recitando fino all’ultimo secondo',
+  ],
+  SOCIAL_THANKS_OR_APOLOGY: [
+    'nessun problema, {speaker}: in un Castello così teso è normale rivedere il tiro prima delle lavagne',
+    'tranquillo, {speaker}, meglio chiarirsi subito che portarsi equivoci fino al voto',
+    'figurati, {speaker}: l’importante è restare lucidi e concentrati sui veri Traditori',
+    'apprezzo la schiettezza, {speaker}: prenditi un secondo e poi confrontiamo i nomi seri',
+    'nessun rancore, {speaker}, qui la pressione è altissima ma dobbiamo tenere gli occhi sul bersaglio giusto',
+    'va benissimo così, {speaker}: restiamo compatti e vediamo come si muove il resto del tavolo',
+    'grazie a te per mantenere il confronto civile, {speaker}: ora stringiamo il cerchio su chi ci inganna',
+    'tutto chiaro, {speaker}, nessun problema: quando sei pronto dimmi chi ti insospettisce di più oggi',
+  ],
+  ACCUSE_PAIR_COMPLICI: [
+    'l’ipotesi che {target} e {other} si stiano coprendo a vicenda non è affatto campata in aria',
+    'guarda come si muovono {target} e {other}: se sono davvero complici nella Torre, dobbiamo romperne la coppia subito partendo da {target}',
+    'una coppia di complici come {target} e {other} spiegherebbe parecchie manovre strane al tavolo; io inizierei testando {target}',
+    'non escludo affatto un asse segreto tra {target} e {other}: mandare fuori {target} stasera smaschererebbe subito anche l’altro',
+    'se {target} e {other} giocano in tandem per la Torre, dividerli con il voto di stasera è la mossa più intelligente',
+    'ho notato anch’io una strana sintonia tra {target} e {other}: mettere sotto pressione {target} adesso ci darà la risposta',
+  ],
+  TENSION_REACTION: [
+    'sì, la tensione al tavolo è altissima: proprio per questo non possiamo farci prendere dal panico e dobbiamo pesare bene il voto',
+    'hai ragione, un altro voto buttato via e i Traditori prendono il controllo del Castello',
+    'calma un attimo: è esattamente questa confusione che sperano di creare, guardiamo chi sta spingendo troppo su un nome solo',
+    'lo sento anch’io che qualcuno ci sta prendendo in giro, ma se ci dividiamo adesso facciamo solo un favore alla Torre',
+    'capisco perfettamente l’ansia: siamo tutti sotto pressione, però se ragioniamo a freddo un nome coerente lo troviamo',
+    'sì, l’aria qui dentro è pesantissima, ma proprio quando il gruppo trema i veri colpevoli si tradiscono con un dettaglio',
+  ],
+  FEAR_REASSURE: [
+    'se temi di finire nel mirino stanotte, prova a non esporti da solo fino al voto e punta allo Scudo appena c’è occasione',
+    'nella Torre di solito colpiscono chi è troppo sicuro o troppo lucido: restiamo compatti stasera così togliamo loro margine',
+    'capisco la preoccupazione, la notte è il momento peggiore qui dentro: se oggi eliminiamo un Traditore dormiamo tutti più tranquilli',
+    'nessuno è davvero al sicuro quando cala la notte, ma se ci copriamo le spalle alla Tavola i Traditori avranno molta meno libertà',
+    'tieni i nervi saldi: chi si mostra troppo agitato rischia di attirare sia il voto serale sia il colpo notturno',
+    'se sopravviviamo entrambi a questa notte, domattina a colazione incrociamo subito chi ha spinto sul bersaglio sbagliato',
+  ],
+  RECONSIDER_TARGET: [
+    'è un dubbio legittimo su {target}: se sbagliamo e si rivela Leale regaliamo una notte alla Torre, ma finora resta tra i profili più opachi',
+    'ci ho pensato anch’io: e se {target} fosse solo un Leale sotto pressione? Però al momento chi altro ti sembra davvero più sospetto?',
+    'onestamente la possibilità che {target} sia innocente esiste sempre, ma prima di cambiare voto vorrei vedere un’alternativa più solida',
+    'capisco la tua cautela su {target}: se hai una pista migliore su qualcun altro dilla subito prima che chiudano le lavagne',
+    'non posso escludere al cento per cento che {target} sia Leale, però diversi dettagli continuano a non tornarmi',
+    'se pensi davvero che stiamo prendendo un abbaglio su {target}, dimmi su chi sposteresti il voto e ci ragioniamo subito',
+  ],
   TRAITOR_SUGGEST_KILL: [
     'secondo me il bersaglio più intelligente per questa notte è {target}',
     'stanotte dovremmo togliere di mezzo {target} prima che raduni troppo consenso',
     'la minaccia più lucida contro di noi adesso è chiaramente {target}',
     'se eliminiamo {target} stanotte, domani alla Tavola avremo il controllo totale',
-    'io punterei dritto su {target}: è troppo credibile agli occhi dei Leali per lasciarlo vivo',
+    'io punterei dritto su {target}: è troppo credibile agli occhi dei Leali per lasciar{loSuffix} {vivo}',
     'colpire {target} ci toglie un avversario pericoloso senza attirare sospetti su di noi',
     'il nome migliore da far sparire entro l’alba è {target}',
     'togliamo {target} dal tavolo stanotte: sta iniziando a leggere troppo bene le dinamiche',
-    'tra i Leali rimasti, {target} è quello che rischia di compattare il gruppo contro di noi',
+    'tra i Leali rimasti, {target} è {quello} che rischia di compattare il gruppo contro di noi',
     'propongo {target} per l’eliminazione notturna: mossa pulita e ad alto impatto',
   ],
   TRAITOR_AGREE_KILL: [
@@ -896,12 +1377,44 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
     'perfetto, convergiamo su {target} e domani mattina lasciamo che gli altri si accusino a vicenda',
     'sì, {target} è il tassello giusto da rimuovere stanotte',
     'd’accordo su {target}: con la sua uscita il gruppo perde un punto di riferimento chiave',
-    'mi trovi allineato su {target}, assicuriamoci solo che non sia coperto dallo Scudo',
+    'mi trovi allineato su {target}, assicuriamoci solo che non sia {coperto} dallo Scudo',
+  ],
+  TRAITOR_ASSESS_TARGET: [
+    '{target} ci torna utile finché tiene confuso il tavolo, ma se diventa troppo brillante dovremo far{loSuffix} sparire',
+    'su {target} ti direi di sfruttar{loSuffix} domani alla Tavola prima di decidere se eliminar{loSuffix} di notte',
+    'con {target} possiamo giocare d’astuzia: se i Leali già dubitano {diObj}, lasciamo che si brucino da soli',
+    '{target} può essere un ottimo capro espiatorio domani, oppure una vittima pulita stanotte se ci sembra troppo a ridosso della verità',
+    'non fidiamoci mai del tutto di {target}: osserviamo come vota domani e usiamo i suoi dubbi a nostro vantaggio',
+    'se {target} attira sospetti alla Tavola, tener{loSuffix} in vita ci regala un altro esilio sprecato dai Leali',
+  ],
+  TRAITOR_RECRUIT_DISCUSS: [
+    'il reclutamento è un’arma a doppio taglio: ha senso solo se restiamo in minoranza e possiamo convertire un profilo credibile come {target}',
+    'se i numeri ci permettono un reclutamento, {target} sarebbe l’innesto perfetto per confondere completamente i Leali',
+    'attenzione: reclutare lascia tutti vivi a colazione e fa insospettire il tavolo, quindi usiamolo solo se serve davvero rinforzare la Torre',
+    'tra omicidio e reclutamento, finché siamo in vantaggio conviene eliminare {target} e togliere un voto ai Leali',
+    'se decidiamo di sedurre un nuovo complice nella Torre, scegliamo qualcuno sopra ogni sospetto come {target}',
+    'valutiamo bene: un omicidio pulito riduce subito i Leali, mentre un reclutamento ci copre le spalle se la pressione sale',
+  ],
+  TRAITOR_THREAT_REPORT: [
+    'chi ci sta puntando di più in questo momento è {target}: sta iniziando a raccogliere troppo credito tra i Leali',
+    'il profilo più pericoloso contro la nostra copertura adesso è {target}, conviene neutralizzar{loSuffix} o screditar{loSuffix} domani',
+    'occhio soprattutto a {target}: è {quello} che sta leggendo meglio le dinamiche del tavolo',
+    'se vogliamo dormire tranquilli, il nome che ci dà più fastidio alla Tavola è chiaramente {target}',
+    'al momento {target} rischia di unire i sospetti contro di noi: possiamo toglier{loSuffix} stanotte o girargli contro il gruppo domani',
+    'la spina nel fianco più seria per la Torre oggi è {target}',
+  ],
+  TRAITOR_COVER_AGREE: [
+    'ricevuto, domani terrò un profilo bassissimo e non mi esporrò mai per difenderti in modo plateale',
+    'ottimo piano: fingere un minimo di attrito alla Tavola ci rende insospettabili agli occhi dei Leali',
+    'perfetto, restiamo separati in pubblico e accodiamoci con naturalezza all’onda del gruppo',
+    'd’accordo al cento per cento: nessuna alleanza visibile tra noi due finché non abbiamo i numeri in tasca',
+    'giusto, se ci punzecchiamo leggermente davanti agli altri nessuno ci collegherà mai nella stessa Torre',
+    'messaggio ricevuto: massima freddezza domani, lasciamo che siano i Leali a scavarsi la fossa',
   ],
   TRAITOR_SHIELD_WARN: [
     'occhio allo Scudo: non possiamo sprecare una notte colpendo un bersaglio protetto, meglio puntare su {target}',
     'attento a chi ha cercato lo Scudo nella prova: per andare sul sicuro virerei su {target}',
-    'se c’è il rischio Scudo dobbiamo essere chirurgici: {target} mi sembra scoperto e decisivo',
+    'se c’è il rischio Scudo dobbiamo essere chirurgici: {target} mi sembra {scoperto} e {decisivo}',
     'sprecare l’agguato notturno su uno Scudo sarebbe un disastro, preferisco colpire {target}',
     'calcoliamo bene chi potrebbe avere la protezione; al momento {target} è il bersaglio più pulito',
     'meglio evitare chi si è vantato o nascosto dietro lo Scudo e andare dritti su {target}',
@@ -916,15 +1429,78 @@ const CORE_STANCES: Record<NpcDialogueScenario, readonly string[]> = {
   ],
 };
 
+function applyGenderTokens(template: string, targetName: string): string {
+  const p = getPronouns(targetName);
+  return template
+    .replaceAll('{lo}', p.obj)
+    .replaceAll('{loSuffix}', p.loSuffix)
+    .replaceAll('{gliSuffix}', p.gliSuffix)
+    .replaceAll('{diObj}', p.diObj)
+    .replaceAll('{aObj}', p.aObj)
+    .replaceAll('{eSospetto}', p.eSospetto)
+    .replaceAll('{eLeale}', p.eLeale)
+    .replaceAll('{eLealeCap}', p.eLealeCap)
+    .replaceAll('{altroLeale}', p.altroLeale)
+    .replaceAll('{eTraditore}', p.eTraditore)
+    .replaceAll('{eTraditoreCap}', p.eTraditoreCap)
+    .replaceAll('{traditoreNome}', p.traditoreNome)
+    .replaceAll('{traditoreCap}', p.traditoreCap)
+    .replaceAll('{esiliato}', p.esiliato)
+    .replaceAll('{pronto}', p.pronto)
+    .replaceAll('{silenzioso}', p.silenzioso)
+    .replaceAll('{convinto}', p.convinto)
+    .replaceAll('{stato}', p.stato)
+    .replaceAll('{eliminato}', p.eliminato)
+    .replaceAll('{colpito}', p.colpito)
+    .replaceAll('{fatto}', p.fatto)
+    .replaceAll('{mosso}', p.mosso)
+    .replaceAll('{interessato}', p.interessato)
+    .replaceAll('{seStesso}', p.seStesso)
+    .replaceAll('{schierato}', p.schierato)
+    .replaceAll('{coperto}', p.coperto)
+    .replaceAll('{scoperto}', p.scoperto)
+    .replaceAll('{decisivo}', p.decisivo)
+    .replaceAll('{quello}', p.quello)
+    .replaceAll('{parso}', p.parso)
+    .replaceAll('{sincero}', p.sincero)
+    .replaceAll('{fermato}', p.fermato)
+    .replaceAll('{solo}', p.solo)
+    .replaceAll('{vivo}', p.vivo)
+    .replaceAll('{costretto}', p.costretto)
+    .replaceAll('{candidato}', p.candidato)
+    .replaceAll('{unAlleato}', p.unAlleato)
+    .replaceAll('{probabileLeale}', p.probabileLeale)
+    .replaceAll('{lealePrudente}', p.lealePrudente);
+}
+
 function interpolate(
   template: string,
-  vars: {speaker: string; target?: string; other?: string; round: number}
+  vars: {
+    speaker: string;
+    target?: string;
+    other?: string;
+    round: number;
+    aliveCount: number;
+    revealedTraitors: number;
+    pot: string;
+  }
 ): string {
-  return template
+  const revealedTraitorsStatus =
+    vars.revealedTraitors === 0
+      ? 'non abbiamo ancora smascherato nessun Traditore'
+      : vars.revealedTraitors === 1
+        ? 'abbiamo smascherato 1 Traditore'
+        : `abbiamo smascherato ${vars.revealedTraitors} Traditori`;
+  const base = template
     .replaceAll('{speaker}', vars.speaker)
     .replaceAll('{target}', vars.target ?? 'qualcuno')
     .replaceAll('{other}', vars.other ?? 'un altro')
-    .replaceAll('{round}', String(vars.round));
+    .replaceAll('{round}', String(vars.round))
+    .replaceAll('{aliveCount}', String(vars.aliveCount))
+    .replaceAll('{revealedTraitors}', String(vars.revealedTraitors))
+    .replaceAll('{revealedTraitorsStatus}', revealedTraitorsStatus)
+    .replaceAll('{pot}', vars.pot);
+  return applyGenderTokens(base, vars.target ?? '');
 }
 
 function capitalizeFirst(s: string): string {
@@ -939,7 +1515,7 @@ export interface ComposeNpcReplyOptions {
   scenario: NpcDialogueScenario;
   target?: Player;
   otherTarget?: Player;
-  evidencePolarity?: 'SUSPICIOUS' | 'TRUSTWORTHY' | 'NEUTRAL';
+  evidencePolarity?: 'SUSPICIOUS' | 'TRUSTWORTHY' | 'NEUTRAL' | 'SPEAKER_SUSPICIOUS' | 'TRAITOR_TOWER';
   closingTone: keyof typeof CLOSING_HOOKS;
   isWhisper?: boolean;
   skipOpener?: boolean;
@@ -948,82 +1524,261 @@ export interface ComposeNpcReplyOptions {
 /**
  * Composes a complete, natural, archetype-voiced Italian utterance from 4 orthogonal layers.
  * Combinatorial space: 12 openers × 12+ stances × 12+ evidence clauses × 12+ closings
- * = >20,000 unique sentences per single scenario × 32 scenarios × 6 archetypes!
+ * = >20,000 unique sentences per single scenario × 45 scenarios × 6 archetypes!
  */
 export function composeNpcUtterance(opts: ComposeNpcReplyOptions): string {
   const {
     state,
     bot,
     speakerName,
-    scenario,
-    target,
-    otherTarget,
+    scenario: rawScenario,
+    target: rawTarget,
+    otherTarget: rawOtherTarget,
     evidencePolarity = 'NEUTRAL',
     closingTone,
     isWhisper = false,
     skipOpener = false,
   } = opts;
 
+  // Anti-hallucination guard 1: Never report sabotage on a clean mission
+  const scenario: NpcDialogueScenario =
+    rawScenario === 'MISSION_ANALYSIS' && (state.lastResolution?.missionSabotagedCount ?? 0) === 0
+      ? 'MISSION_ANALYSIS_CLEAN'
+      : rawScenario;
+
+  // Anti-hallucination guard 2: A bot must NEVER refer to itself in 3rd person as a target/otherTarget
+  const target = rawTarget && rawTarget.id === bot.id ? undefined : rawTarget;
+  const otherTarget = rawOtherTarget && rawOtherTarget.id === bot.id ? undefined : rawOtherTarget;
+
   const archId: NpcArchetypeId = bot.archetype ?? 'ANALYST';
+  const aliveCount = state.players.filter((pl) => pl.alive).length;
+  const revealedTraitors = state.players.filter(
+    (pl) => !pl.alive && pl.roleRevealedPublicly && pl.role === 'TRAITOR'
+  ).length;
   const vars = {
     speaker: speakerName,
     target: target?.name,
     other: otherTarget?.name,
     round: state.round,
+    aliveCount,
+    revealedTraitors,
+    pot: state.prizePot.toLocaleString('it-IT'),
   };
 
-  // Layer 1: Opener
-  let opener = '';
-  if (!skipOpener) {
-    const rawOpener = pickFreshClause(
-      state,
-      `open_${archId}_${bot.id}`,
-      ARCHETYPE_OPENERS[archId]
-    );
-    opener = interpolate(rawOpener, vars);
-  }
-
-  // Layer 2: Core Stance
-  const rawStance = pickFreshClause(
-    state,
-    `stance_${scenario}_${bot.id}`,
-    CORE_STANCES[scenario]
-  );
+  // Layer 2 FIRST so Layer 1 opener matches grammar cleanly (zero "ricordiamoci che perfetto," collisions!)
+  // Strongly prioritize character-exclusive voice lines (~78%) so every NPC has an unmistakable personality & idioms!
+  const charVoice = getCharacterVoice(bot.name);
+  const charStances = charVoice?.stances[scenario];
+  const useCharStance =
+    Boolean(charStances && charStances.length > 0) &&
+    deterministicHash(state.seed + state.rngStep * 29, `char_st_${bot.id}_${scenario}`) % 10 < 8;
+  const combinedStances = [
+    ...CORE_STANCES[scenario],
+    ...(EXTRA_CORE_STANCES[scenario] ?? []),
+  ];
+  const rawStance = useCharStance && charStances
+    ? pickFreshClause(state, `char_stance_${scenario}_${bot.id}`, charStances)
+    : pickFreshClause(state, `stance_${scenario}_${bot.id}`, combinedStances);
   const stance = interpolate(rawStance, vars);
 
-  // Layer 3: State-grounded evidence (included ~80% of the time or always when explaining/accusing/defending)
+  const stanceStartsWithInterjection =
+    /^(sì|no|ok|ehi|eh|oh|boh|beh|ah|uff|uh|mmm|macché|perfetto|benissimo|esattamente|ricevuto|d’accordo|ottimo|scelta|interessante|buona|spunto|capisco|grazie|ciao|salve|eccoci|eccomi|nessun|tranquillo|figurati|aspetta|parlami|in breve|attenzione|valutiamo|concordo|approvo|ammetto|sarò|vuoi|ben ritrovato|bentrovato|ben trovato|benvenuto|calma|onestamente|hai ragione|lo sento|tieni|guarda|fermi|fermo|ferma|scusa|scusami|ma |ovvio|bravo|bravi|finalmente|parole sante|respira|coraggio|su col morale|ci sto|affare fatto|patto stretto|patto |va bene|grande|fantastico|meno male|splendido|di nulla|tutto a posto|ci mancherebbe|tutto chiarito|scuse accettate|chapeau|tesoro|caro mio|pane al pane|cartellino rosso|palla al centro|copione|alibi|fascicolo|parola mia|stringiamo|delizioso|negativo|gol |cosa\?)\b/i.test(
+      stance
+    ) ||
+    stance.includes(':') ||
+    stance.includes('?');
+
+  // Natural human pacing: avoid theatrical preambles on every back-and-forth reply & stop parroting the player's name every turn
+  const quickConversationalScenario =
+    scenario === 'AGREE_WITH_PLAYER' ||
+    scenario === 'DISAGREE_WITH_PLAYER' ||
+    scenario === 'TENSION_REACTION' ||
+    scenario === 'FEAR_REASSURE' ||
+    scenario === 'RECONSIDER_TARGET' ||
+    scenario === 'CLAIM_INNOCENCE_BELIEVE' ||
+    scenario === 'ALLIANCE_ACCEPT' ||
+    scenario === 'ALLIANCE_CONDITIONAL' ||
+    scenario === 'TRUST_YES' ||
+    scenario === 'TRUST_CAUTIOUS' ||
+    scenario === 'TRUST_NO' ||
+    scenario === 'GENERAL_ENGAGE';
+
+  const pacingRoll = deterministicHash(
+    state.seed + state.rngStep * 31 + state.chat.length + state.whispers.length,
+    `${bot.id}_pace_${scenario}`
+  ) % 10;
+
+  const naturalSkipOpener =
+    (isWhisper && closingTone !== 'TRAITOR_PLAN' && (quickConversationalScenario ? pacingRoll < 7 : pacingRoll < 5)) ||
+    (!isWhisper && quickConversationalScenario && pacingRoll < 5);
+
+  // Layer 1: Opener (Prioritize character-exclusive idioms ~75%; Traitor Tower uses conspirator openers)
+  let opener = '';
+  const shouldSkipOpener =
+    skipOpener ||
+    naturalSkipOpener ||
+    scenario === 'CLARIFY_UNCLEAR' ||
+    scenario === 'TRAITOR_CLARIFY_UNCLEAR' ||
+    scenario === 'SOCIAL_THANKS_OR_APOLOGY' ||
+    scenario === 'ASK_RULES_EXPLAIN' ||
+    scenario === 'GREETING_ENGAGE';
+  if (!shouldSkipOpener) {
+    const useCharOpener =
+      closingTone !== 'TRAITOR_PLAN' &&
+      Boolean(charVoice && charVoice.openers.length > 0) &&
+      deterministicHash(state.seed + state.rngStep * 19, `char_open_${bot.id}`) % 10 < 8;
+    const basePool =
+      closingTone === 'TRAITOR_PLAN'
+        ? [...TRAITOR_TOWER_OPENERS, ...EXTRA_TRAITOR_TOWER_OPENERS]
+        : useCharOpener && charVoice
+          ? charVoice.openers
+          : [...ARCHETYPE_OPENERS[archId], ...EXTRA_ARCHETYPE_OPENERS[archId]];
+    let validOpeners =
+      state.round <= 1
+        ? basePool.filter(
+            (o) => !o.includes('ieri') && !o.includes('sequenza dei voti') && !o.includes('voti e prove')
+          )
+        : basePool;
+    // Prevent subordinating conjunctions ("ricordiamoci che", "perciò", "perché", "ma", "quindi", "e") before interjections!
+    if (stanceStartsWithInterjection) {
+      const colonOpeners = validOpeners.filter((o) => o.endsWith(':') || o.endsWith('?'));
+      if (colonOpeners.length > 0) validOpeners = colonOpeners;
+    }
+    const rawOpener = pickFreshClause(
+      state,
+      `open_${closingTone === 'TRAITOR_PLAN' ? 'TOWER' : useCharOpener ? 'CHAR' : archId}_${bot.id}`,
+      validOpeners.length > 0 ? validOpeners : basePool
+    );
+    opener = interpolate(rawOpener, vars);
+
+    // Anti-name-parroting: if the last bot message already addressed speakerName, strip redundant vocative so dialogue feels natural
+    const recentBotMsgs = isWhisper
+      ? state.whispers.slice(-2).map((w) => w.text)
+      : state.chat.filter((m) => m.channel === 'PUBLIC' && m.senderId !== null).slice(-2).map((m) => m.text);
+    const recentlyNamedSpeaker =
+      speakerName.length >= 3 && recentBotMsgs.some((t) => t.includes(speakerName));
+    if (recentlyNamedSpeaker) {
+      const escName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      opener = opener
+        .replace(new RegExp(`^${escName},\\s*`, 'i'), '')
+        .replace(new RegExp(`,\\s*${escName}(?=[,:.!?]|$)`, 'i'), '')
+        .replace(new RegExp(`\\s+${escName}(?=[,:.!?]|$)`, 'i'), '')
+        .trim();
+      if (opener.length > 0) opener = capitalizeFirst(opener);
+    }
+  }
+
+  // Layer 3: State-grounded evidence (never emit 3rd-person "i Traditori sperano..." inside Traitor Tower chat,
+  // and skip evidence for clarification / rules / social apologies / emotional reactions so bots stay laser-focused!)
+  const resolvedPolarity =
+    closingTone === 'TRAITOR_PLAN' ? 'TRAITOR_TOWER' : evidencePolarity;
+  const skipEvidence =
+    scenario === 'CLARIFY_UNCLEAR' ||
+    scenario === 'TRAITOR_CLARIFY_UNCLEAR' ||
+    scenario === 'ASK_RULES_EXPLAIN' ||
+    scenario === 'SOCIAL_THANKS_OR_APOLOGY' ||
+    scenario === 'GREETING_ENGAGE' ||
+    scenario === 'TENSION_REACTION' ||
+    scenario === 'FEAR_REASSURE' ||
+    scenario === 'RECONSIDER_TARGET' ||
+    scenario === 'TRAITOR_COVER_AGREE' ||
+    (isWhisper && (scenario === 'AGREE_WITH_PLAYER' || scenario === 'DISAGREE_WITH_PLAYER'));
   const needsEvidence =
-    scenario.includes('ACCUSE') ||
-    scenario.includes('DEFEND') ||
-    scenario.includes('EXPLAIN') ||
-    scenario.includes('OPINION') ||
-    scenario === 'COMPARE_TWO' ||
-    scenario === 'MISSION_ANALYSIS' ||
-    scenario === 'GUIDE_UNCERTAIN' ||
-    deterministicHash(state.seed + state.rngStep, `${bot.id}_ev_toggle`) % 10 < 7;
+    !skipEvidence &&
+    (scenario.includes('ACCUSE') ||
+      scenario.includes('DEFEND') ||
+      scenario.includes('EXPLAIN') ||
+      scenario.includes('OPINION') ||
+      scenario === 'COMPARE_TWO' ||
+      scenario === 'MISSION_ANALYSIS' ||
+      scenario === 'GUIDE_UNCERTAIN' ||
+      deterministicHash(state.seed + state.rngStep, `${bot.id}_ev_toggle`) % 10 < 5);
 
   const evidence = needsEvidence
-    ? buildRealEvidenceClause(state, bot, target, evidencePolarity)
+    ? buildRealEvidenceClause(state, bot, target, resolvedPolarity)
     : '';
 
-  // Layer 4: Closing Hook
+  // Layer 4: Closing Hook (Prioritize character-exclusive signature closings & skip formulaic closings on greetings!)
   const effectiveClosing = isWhisper && closingTone !== 'TRAITOR_PLAN' ? 'WHISPER_SECRET' : closingTone;
-  const closing = pickFreshClause(
-    state,
-    `close_${effectiveClosing}_${bot.id}`,
-    CLOSING_HOOKS[effectiveClosing]
-  );
+  const naturalSkipClosing =
+    (quickConversationalScenario && (Boolean(opener) || Boolean(evidence) || pacingRoll % 2 === 0)) ||
+    (isWhisper && closingTone !== 'TRAITOR_PLAN' && Boolean(evidence) && pacingRoll < 5);
+  const skipClosing =
+    naturalSkipClosing ||
+    scenario === 'GREETING_ENGAGE' ||
+    scenario === 'CLARIFY_UNCLEAR' ||
+    scenario === 'TRAITOR_CLARIFY_UNCLEAR' ||
+    scenario === 'ASK_RULES_EXPLAIN' ||
+    scenario === 'TENSION_REACTION' ||
+    scenario === 'FEAR_REASSURE' ||
+    scenario === 'RECONSIDER_TARGET' ||
+    (scenario === 'SOCIAL_THANKS_OR_APOLOGY' && stance.endsWith('?'));
+  const useCharClosing =
+    !skipClosing &&
+    effectiveClosing !== 'TRAITOR_PLAN' &&
+    Boolean(charVoice) &&
+    deterministicHash(state.seed + state.rngStep * 23, `char_close_${bot.id}`) % 10 < 7;
+  const useArchetypeVoice =
+    !skipClosing &&
+    !useCharClosing &&
+    !isWhisper &&
+    effectiveClosing !== 'TRAITOR_PLAN' &&
+    effectiveClosing !== 'WHISPER_SECRET' &&
+    deterministicHash(state.seed + state.rngStep, `${bot.id}_arch_close`) % 2 === 0;
+  const fullArchClosings = [
+    ...ARCHETYPE_SIGNATURE_CLOSINGS[archId],
+    ...EXTRA_ARCHETYPE_CLOSINGS[archId],
+  ];
+  const archClosingPool =
+    state.round <= 1
+      ? fullArchClosings.filter((c) => !c.includes('incrociamo i voti'))
+      : fullArchClosings;
+  const filterTargetRefs = (pool: readonly string[]) => {
+    if (target) return pool;
+    const filtered = pool.filter(
+      (c) => !/questo nome|questo piano|stesso nome|su questo nome/i.test(c)
+    );
+    return filtered.length > 0 ? filtered : pool;
+  };
+  const fullToneClosings = filterTargetRefs([
+    ...CLOSING_HOOKS[effectiveClosing],
+    ...EXTRA_CLOSING_HOOKS[effectiveClosing],
+  ]);
+  const rawClosing = skipClosing
+    ? ''
+    : useCharClosing && charVoice
+      ? pickFreshClause(
+          state,
+          `char_close_${isWhisper ? 'W' : 'P'}_${bot.id}`,
+          filterTargetRefs(isWhisper ? charVoice.whisperClosings : charVoice.closings)
+        )
+      : useArchetypeVoice
+        ? pickFreshClause(state, `arch_close_${archId}`, filterTargetRefs(archClosingPool))
+        : pickFreshClause(
+            state,
+            `close_${effectiveClosing}_${bot.id}`,
+            fullToneClosings
+          );
+  const closing = rawClosing ? interpolate(rawClosing, vars) : '';
 
-  // Assemble with clean Italian punctuation & rhythm
+  const ensureEnd = (s: string) => (/[.?!…]$/.test(s) ? s : `${s}.`);
+
+  // Assemble with clean Italian punctuation & rhythm (prevent double colons or ?. collisions!)
   const parts: string[] = [];
   if (opener) {
-    const endsWithColon = opener.endsWith(':');
-    const firstSentence = endsWithColon
-      ? `${opener} ${stance}.`
-      : `${opener} ${stance}.`;
-    parts.push(firstSentence);
+    const openerEndsColon = opener.endsWith(':');
+    const openerEndsSentence = /[.?!]$/.test(opener);
+    const stanceHasColon = stance.includes(':');
+    if (openerEndsSentence) {
+      parts.push(`${opener} ${ensureEnd(capitalizeFirst(stance))}`);
+    } else if (openerEndsColon && stanceHasColon) {
+      const cleanOpener = `${opener.slice(0, -1)}.`;
+      parts.push(`${cleanOpener} ${ensureEnd(capitalizeFirst(stance))}`);
+    } else {
+      parts.push(`${opener} ${ensureEnd(stance)}`);
+    }
   } else {
-    parts.push(`${capitalizeFirst(stance)}.`);
+    parts.push(ensureEnd(capitalizeFirst(stance)));
   }
 
   if (evidence) {
@@ -1036,16 +1791,85 @@ export function composeNpcUtterance(opts: ComposeNpcReplyOptions): string {
       'Considera che',
       'D’altra parte,',
       'Il punto è che',
+      ...EXTRA_CONNECTORS,
     ]);
-    parts.push(`${connector} ${evidence}.`);
+    if (!connector) {
+      parts.push(ensureEnd(capitalizeFirst(evidence)));
+    } else {
+      parts.push(`${connector} ${ensureEnd(evidence)}`);
+    }
   }
 
-  // Keep whispers and chat messages punchy (2–3 sentences, never walls of text on mobile)
-  if (closing && parts.join(' ').length < 235) {
+  // Keep whispers and chat messages punchy (1–3 sentences, never walls of text on mobile)
+  if (closing && parts.join(' ').length < 220) {
     parts.push(closing);
   }
 
-  return parts.join(' ');
+  return adaptBotSelfGender(parts.join(' '), bot);
+}
+
+/**
+ * Ensures female NPCs (Beatrice, Sofia, Giulia, Elena, Chiara, etc.) speak in feminine 1st-person Italian.
+ */
+function adaptBotSelfGender(text: string, bot: Player): string {
+  if (getPronouns(bot.name).subj !== 'lei') return text;
+  const preserveCase = (m: string, femLower: string) =>
+    m[0] === m[0].toUpperCase() ? femLower.charAt(0).toUpperCase() + femLower.slice(1) : femLower;
+
+  return text
+    .replace(/\bSono rimasto\b/g, 'Sono rimasta')
+    .replace(/\bsono rimasto\b/g, 'sono rimasta')
+    .replace(/\bnon sono l[’']unico\b/gi, (m) => preserveCase(m, 'non sono l’unica'))
+    .replace(/\bDa osservatore esterno\b/g, 'Da osservatrice esterna')
+    .replace(/\bda osservatore esterno\b/g, 'da osservatrice esterna')
+    .replace(/\bResto convinto\b/g, 'Resto convinta')
+    .replace(/\bresto convinto\b/g, 'resto convinta')
+    .replace(/\bti seguo convinto\b/gi, 'ti seguo convinta')
+    .replace(/\bio sono pronto\b/gi, (m) => preserveCase(m, 'io sono pronta'))
+    .replace(/\bsono pronto\b/gi, (m) => preserveCase(m, 'sono pronta'))
+    .replace(/\bsono sollevato\b/gi, (m) => preserveCase(m, 'sono sollevata'))
+    .replace(/\bsono disposto\b/gi, (m) => preserveCase(m, 'sono disposta'))
+    .replace(/\bmi sento tranquillo\b/gi, (m) => preserveCase(m, 'mi sento tranquilla'))
+    .replace(/\bsarò sincero\b/gi, (m) => preserveCase(m, 'sarò sincera'))
+    .replace(/\bnon mi sento affatto sicuro\b/gi, (m) => preserveCase(m, 'non mi sento affatto sicura'))
+    .replace(/\bsarò diretto\b/gi, (m) => preserveCase(m, 'sarò diretta'))
+    .replace(/\bio sono pulito\b/gi, (m) => preserveCase(m, 'io sono pulita'))
+    .replace(/\bsono pulito\b/gi, (m) => preserveCase(m, 'sono pulita'))
+    .replace(/\bsono aperto\b/gi, (m) => preserveCase(m, 'sono aperta'))
+    .replace(/\bsono arrivato\b/gi, (m) => preserveCase(m, 'sono arrivata'))
+    .replace(/\bmi trovi allineato\b/gi, (m) => preserveCase(m, 'mi trovi allineata'))
+    .replace(/\bpiù coperto\b/gi, 'più coperta')
+    .replace(/\bsono un vero Leale\b/gi, (m) => preserveCase(m, 'sono una vera Leale'))
+    .replace(/\bsono un Leale\b/gi, (m) => preserveCase(m, 'sono una Leale'))
+    .replace(/\bsono davvero contento\b/gi, (m) => preserveCase(m, 'sono davvero contenta'))
+    .replace(/\bsono contento\b/gi, (m) => preserveCase(m, 'sono contenta'))
+    .replace(/\bsono davvero grato\b/gi, (m) => preserveCase(m, 'sono davvero grata'))
+    .replace(/\bsono grato\b/gi, (m) => preserveCase(m, 'sono grata'))
+    .replace(/\bsono cauto\b/gi, (m) => preserveCase(m, 'sono cauta'))
+    .replace(/\bsono ancora spaccato\b/gi, (m) => preserveCase(m, 'sono ancora spaccata'))
+    .replace(/\bsono stato\b/gi, (m) => preserveCase(m, 'sono stata'))
+    .replace(/\bmi sono perso\b/gi, (m) => preserveCase(m, 'mi sono persa'))
+    .replace(/\bresto quieto\b/gi, (m) => preserveCase(m, 'resto quieta'))
+    .replace(/\bresto fermo\b/gi, (m) => preserveCase(m, 'resto ferma'))
+    .replace(/\bresto sereno\b/gi, (m) => preserveCase(m, 'resto serena'))
+    .replace(/\bnon sono affatto sereno\b/gi, (m) => preserveCase(m, 'non sono affatto serena'))
+    .replace(/\bresto pronto\b/gi, (m) => preserveCase(m, 'resto pronta'))
+    .replace(/\bpreferisco essere schietto\b/gi, (m) => preserveCase(m, 'preferisco essere schietta'))
+    .replace(/\bci tengo a essere giusto\b/gi, (m) => preserveCase(m, 'ci tengo a essere giusta'))
+    .replace(/\bsono d[’']accordissimo\b/gi, (m) => preserveCase(m, 'sono d’accordissima'))
+    .replace(/\bmi trovi d[’']accordissimo\b/gi, (m) => preserveCase(m, 'mi trovi d’accordissima'))
+    .replace(/\bstare zitto\b/gi, 'stare zitta')
+    .replace(/\bnon resto zitto\b/gi, (m) => preserveCase(m, 'non resto zitta'))
+    .replace(/\bvado dritto\b/gi, (m) => preserveCase(m, 'vado dritta'))
+    .replace(/\bsono davvero uno dei buoni\b/gi, (m) => preserveCase(m, 'sono davvero una dei buoni'))
+    .replace(/\bdi stare fermo\b/gi, 'di stare ferma')
+    .replace(/\bnon resto fermo\b/gi, (m) => preserveCase(m, 'non resto ferma'))
+    .replace(/\barrivo vivo\b/gi, (m) => preserveCase(m, 'arrivo viva'))
+    .replace(/\barrivare vivo\b/gi, 'arrivare viva')
+    .replace(/\bmuovermi compatto\b/gi, 'muovermi compatta')
+    .replace(/\bse sono un Traditore\b/gi, (m) => preserveCase(m, 'se sono una Traditrice'))
+    .replace(/\bti sono vicino\b/gi, (m) => preserveCase(m, 'ti sono vicina'))
+    .replace(/\bfare il capro espiatorio\b/gi, 'fare da capro espiatorio');
 }
 
 /**
@@ -1121,14 +1945,49 @@ export function composeBotOpeningStatement(
     ],
   };
 
-  const opener = pickFreshClause(state, `rt_open_${archId}_${bot.id}`, groupOpeners[archId]).replaceAll(
-    '{round}',
-    String(state.round)
-  );
+  const charVoice = getCharacterVoice(bot.name);
+  const useCharOpening =
+    Boolean(charVoice) &&
+    deterministicHash(state.seed + state.rngStep * 23, `rt_char_${bot.id}`) % 10 < 8;
+
+  const allGroupOpeners = [
+    ...groupOpeners[archId],
+    ...EXTRA_GROUP_OPENERS[archId],
+  ];
+  const rawOpenersPool =
+    useCharOpening && charVoice && charVoice.openers.length > 0
+      ? charVoice.openers.filter((o) => !o.includes('{speaker}'))
+      : allGroupOpeners;
+  const candidateOpeners = rawOpenersPool.length > 0 ? rawOpenersPool : allGroupOpeners;
+  const validGroupOpeners =
+    state.round <= 1
+      ? candidateOpeners.filter((o) => !o.includes('turno scorso') && !o.includes('colazione') && !o.includes('ieri'))
+      : candidateOpeners;
+  const opener = pickFreshClause(
+    state,
+    `rt_open_${useCharOpening ? 'char' : archId}_${bot.id}`,
+    validGroupOpeners.length > 0 ? validGroupOpeners : candidateOpeners
+  ).replaceAll('{round}', String(state.round));
   const scenario: NpcDialogueScenario = mode === 'ACCUSE' ? 'ACCUSE_TARGET' : 'DEFEND_TARGET';
+  const aliveCount = state.players.filter((pl) => pl.alive).length;
+  const revealedTraitors = state.players.filter(
+    (pl) => !pl.alive && pl.roleRevealedPublicly && pl.role === 'TRAITOR'
+  ).length;
+  const charStances = charVoice?.stances[scenario];
+  const stancePool =
+    useCharOpening && charStances && charStances.length > 0
+      ? charStances
+      : [...CORE_STANCES[scenario], ...(EXTRA_CORE_STANCES[scenario] ?? [])];
   const stance = interpolate(
-    pickFreshClause(state, `rt_stance_${scenario}_${bot.id}`, CORE_STANCES[scenario]),
-    {speaker: 'tutti', target: target.name, round: state.round}
+    pickFreshClause(state, `rt_stance_${useCharOpening ? 'char_' : ''}${scenario}_${bot.id}`, stancePool),
+    {
+      speaker: 'tutti',
+      target: target.name,
+      round: state.round,
+      aliveCount,
+      revealedTraitors,
+      pot: state.prizePot.toLocaleString('it-IT'),
+    }
   );
   const evidence = buildRealEvidenceClause(
     state,
@@ -1136,13 +1995,31 @@ export function composeBotOpeningStatement(
     target,
     mode === 'ACCUSE' ? 'SUSPICIOUS' : 'TRUSTWORTHY'
   );
+  const closingToneKey = mode === 'ACCUSE' ? 'PUSH_VOTE' : 'DEFEND_CALM';
+  const closingPool =
+    useCharOpening && charVoice && charVoice.closings.length > 0
+      ? charVoice.closings.filter((c) => !c.includes('{speaker}'))
+      : [...CLOSING_HOOKS[closingToneKey], ...EXTRA_CLOSING_HOOKS[closingToneKey]];
   const closing = pickFreshClause(
     state,
-    `rt_close_${mode}_${bot.id}`,
-    mode === 'ACCUSE' ? CLOSING_HOOKS.PUSH_VOTE : CLOSING_HOOKS.DEFEND_CALM
+    `rt_close_${useCharOpening ? 'char_' : ''}${mode}_${bot.id}`,
+    closingPool.length > 0
+      ? closingPool
+      : [...CLOSING_HOOKS[closingToneKey], ...EXTRA_CLOSING_HOOKS[closingToneKey]]
   );
 
-  return `${opener} ${stance}. ${capitalizeFirst(evidence)}. ${closing}`;
+  const openerEndsSentence = /[.?!]$/.test(opener);
+  const openerClean =
+    opener.endsWith(':') && stance.includes(':')
+      ? `${opener.slice(0, -1)}.`
+      : opener;
+  const stanceText = openerEndsSentence || openerClean.endsWith('.') ? capitalizeFirst(stance) : stance;
+  const ensureEnd = (s: string) => (/[.?!…]$/.test(s) ? s : `${s}.`);
+
+  return adaptBotSelfGender(
+    `${openerClean} ${ensureEnd(stanceText)} ${ensureEnd(capitalizeFirst(evidence))} ${closing}`,
+    bot
+  );
 }
 
 /**
@@ -1259,14 +2136,14 @@ const GM_NIGHT_OPEN = [
 ];
 
 const GM_BREAKFAST_MURDER = [
-  'La porta della sala colazione si apre un’ultima volta, ma una sedia resta drammaticamente vuota: {name} è stato eliminato dai Traditori nella notte.',
+  'La porta della sala colazione si apre un’ultima volta, ma una sedia resta drammaticamente vuota: {name} è {stato} {eliminato} dai Traditori nella notte.',
   'Silenzio gelato a colazione: tutti si voltano verso la porta, ma {name} non varcherà più la soglia. I Traditori hanno colpito nel buio.',
-  'Sulla sedia vuota giace solo la busta sigillata della Torre: {name} ha lasciato il Castello durante la notte. Era un Leale.',
-  'All’alba il verdetto della Torre è spietato: {name} non si presenta a colazione. Un altro Leale cade sotto i colpi nascosti dei Traditori.',
+  'Sulla sedia vuota giace solo la busta sigillata della Torre: {name} ha lasciato il Castello durante la notte. Era {eLeale}.',
+  'All’alba il verdetto della Torre è spietato: {name} non si presenta a colazione. {altroLeale} cade sotto i colpi nascosti dei Traditori.',
   'Gli sguardi si incrociano tesi davanti al posto vacante: {name} è la vittima scelta dai Traditori stanotte.',
   'Il respiro si ferma quando la porta si richiude definitivamente: manca {name}. I Traditori hanno eliminato un ostacolo scomodo.',
-  'Colpo pesante per il gruppo al risveglio: {name} è stato colpito nella notte e lascia il Castello prima della nuova prova.',
-  'La mattina del Giorno {round} inizia con un’assenza che pesa: {name} è stato fatto fuori dai Traditori. Chi aveva interesse a zittirlo?',
+  'Colpo pesante per il gruppo al risveglio: {name} è {stato} {colpito} nella notte e lascia il Castello prima della nuova prova.',
+  'La mattina del Giorno {round} inizia con un’assenza che pesa: {name} è {stato} {fatto} fuori dai Traditori. Chi aveva interesse a zittir{loSuffix}?',
 ];
 
 const GM_BREAKFAST_SHIELD = [
@@ -1288,20 +2165,20 @@ const GM_BREAKFAST_RECRUIT = [
 ];
 
 const GM_BANISH_TRAITOR = [
-  'Un boato di sollievo scuote il salone: {name} era davvero un TRADITORE! Colpo magistrale dei Leali.',
-  'La maschera cade definitivamente: {name} confessa di essere un TRADITORE! La Torre perde un pilastro fondamentale.',
-  'Scelta chirurgica alla Tavola Rotonda: {name} era un TRADITORE. I Leali riconquistano terreno prezioso.',
+  'Un boato di sollievo scuote il salone: {name} era davvero {eTraditoreCap}! Colpo magistrale dei Leali.',
+  'La maschera cade definitivamente: {name} confessa di essere {eTraditoreCap}! La Torre perde un pilastro fondamentale.',
+  'Scelta chirurgica alla Tavola Rotonda: {name} era {eTraditoreCap}. I Leali riconquistano terreno prezioso.',
   'Il verdetto della lavagna colpisce nel segno: {name} apparteneva alla Torre dei Traditori! Grande vittoria tattica per i Leali.',
-  'Con un ultimo sorriso gelido, {name} rivela la sua vera natura: TRADITORE! Un pericolo in meno tra le mura del Castello.',
-  'Giustizia fatta alla Tavola Rotonda: {name} era un TRADITORE! Controllate bene chi ha provato a difenderlo poco fa.',
+  'Con un ultimo sorriso gelido, {name} rivela la sua vera natura: {traditoreCap}! Un pericolo in meno tra le mura del Castello.',
+  'Giustizia fatta alla Tavola Rotonda: {name} era {eTraditoreCap}! Controllate bene chi ha provato a difender{loSuffix} poco fa.',
 ];
 
 const GM_BANISH_FAITHFUL = [
-  'Gelo improvviso nel salone: {name} rivela di essere un LEALE. I Traditori hanno appena superato indenni un’altra Tavola Rotonda.',
-  'Un errore che brucia: {name} era un LEALE sincero. Tra gli applausi spenti, i veri Traditori sorridono nell’ombra.',
+  'Gelo improvviso nel salone: {name} rivela di essere {eLealeCap}. I Traditori hanno appena superato indenni un’altra Tavola Rotonda.',
+  'Un errore che brucia: {name} era {eLealeCap} {sincero}. Tra gli applausi spenti, i veri Traditori sorridono nell’ombra.',
   'Amara scoperta davanti alle lavagne: {name} lascia il Castello da LEALE. La caccia ai sabotatori si fa ancora più dura.',
-  'Il gruppo ha colpito uno dei propri: {name} era un LEALE! Domani dovrete rileggere bene chi ha guidato questo voto.',
-  'Sospiri di rimpianto attorno al tavolo: {name} era un LEALE fino in fondo. I Traditori ringraziano per l’assist involontario.',
+  'Il gruppo ha colpito uno dei propri: {name} era {eLealeCap}! Domani dovrete rileggere bene chi ha guidato questo voto.',
+  'Sospiri di rimpianto attorno al tavolo: {name} era {eLealeCap} fino in fondo. I Traditori ringraziano per l’assist involontario.',
   'Verdetto impietoso: {name} esce dal gioco da LEALE. Le ombre della Torre restano ancora tutte intatte.',
 ];
 
@@ -1312,22 +2189,177 @@ const GM_BANISH_HIDDEN = [
   '{name} abbandona il salone in silenzio, portando con sé la propria verità. L’incertezza ora domina il tavolo.',
 ];
 
+export interface StoryArcDefinition {
+  id: string;
+  title: string;
+  subtitle: string;
+  locationLabel: string;
+  openingHook: string;
+  atmospheres: readonly string[];
+  missionTitles: readonly string[];
+}
+
+export const STORY_ARCS: readonly StoryArcDefinition[] = [
+  {
+    id: 'HIGHLAND_FOG',
+    title: 'Le Nebbie di Dunmore',
+    subtitle: 'Un maniero scozzese isolato dalla tempesta, tra ponti sospesi e cripte antiche.',
+    locationLabel: 'Castello di Dunmore',
+    openingHook:
+      'La tempesta taglia ogni ponte verso la valle: il Castello di Dunmore resta isolato finché la verità non emergerà dal fuoco.',
+    atmospheres: [
+      'La nebbia delle Highlands avvolge le torri di pietra mentre',
+      'Il vento del nord sferza le vetrate gotiche di Dunmore mentre',
+      'Le torce del salone di pietra gettano ombre lunghe sui muri mentre',
+      'Il rombo del tuono oltre la brughiera fa tremare i calici mentre',
+    ],
+    missionTitles: [
+      'Il Ponte sulla Brughiera',
+      'La Cripta dei Clan',
+      'Le Campane della Scogliera',
+      'Il Forziere del Mastio',
+      'La Lanterna del Faro',
+    ],
+  },
+  {
+    id: 'CRIMSON_BANQUET',
+    title: 'Il Banchetto Scarlatto',
+    subtitle: 'Un ricevimento aristocratico a porte chiuse, tra calici d’oro, arazzi e passaggi segreti.',
+    locationLabel: 'Salone Scarlatto',
+    openingHook:
+      'I grandi portoni del Salone Scarlatto si sigillano dietro gli invitati: sotto gli arazzi di velluto, l’ospitalità nasconde il tradimento.',
+    atmospheres: [
+      'I candelabri d’argento tremolano sopra le tovaglie di velluto cremisi mentre',
+      'Tra gli arazzi dorati e le porte segrete della cantina cala un silenzio teso mentre',
+      'Il tintinnio dei cristalli nel Salone Scarlatto si spegne di colpo mentre',
+      'Nessun brindisi sembra più davvero sincero sotto i lampadari della festa mentre',
+    ],
+    missionTitles: [
+      'Le Cantine del Velluto',
+      'Il Calice del Marchese',
+      'Il Corridoio degli Arazzi',
+      'La Dispensa Sigillata',
+      'Il Valzer delle Ombre',
+    ],
+  },
+  {
+    id: 'CLOCKWORK_TOWER',
+    title: 'La Torre degli Orologi',
+    subtitle: 'Un osservatorio meccanico dove ingranaggi, meridiane e diari cifrati scandiscono il destino.',
+    locationLabel: 'Torre degli Ingranaggi',
+    openingHook:
+      'Il grande pendolo della Torre riprende a battere: ogni ora scandita dagli ingranaggi avvicina la resa dei conti finale.',
+    atmospheres: [
+      'I rintocchi metallici dell’orologio astronomico risuonano nei corridoi mentre',
+      'Gli ingranaggi di ottone scricchiolano dietro le pareti della biblioteca mentre',
+      'La luce della luna filtra attraverso la cupola dell’osservatorio mentre',
+      'Ogni ticchettio del pendolo pesa come una sentenza nel salone mentre',
+    ],
+    missionTitles: [
+      'Il Quadrante d’Ottone',
+      'La Cupola delle Stelle',
+      'Il Contrappeso del Pendolo',
+      'L’Officina dei Cifrari',
+      'La Meridiana Spezzata',
+    ],
+  },
+  {
+    id: 'FROZEN_LOCH',
+    title: 'Il Lago Ghiacciato',
+    subtitle: 'Una fortezza invernale affacciata sul ghiaccio: impronte nella neve e traghetti bloccati.',
+    locationLabel: 'Forte del Lago Nero',
+    openingHook:
+      'Il ghiaccio ha imprigionato l’ultimo traghetto sul Lago Nero: nella neve fresca ogni passo lasciato di notte può tradire chi l’ha mosso.',
+    atmospheres: [
+      'La neve cade fitta contro le finestre del Forte del Lago Nero mentre',
+      'Il crepitio del camino contrasta con il gelo che avvolge la banchina mentre',
+      'Sulla superficie ghiacciata del lago si riflettono solo le luci della torre mentre',
+      'Un brivido di gelo e diffidenza attraversa il rifugio isolato mentre',
+    ],
+    missionTitles: [
+      'La Banchina Ghiacciata',
+      'Le Impronte nel Cortile',
+      'Il Magazzino delle Slitte',
+      'Il Camino della Guardia',
+      'La Campana della Nebbia',
+    ],
+  },
+  {
+    id: 'VENETIAN_MANOR',
+    title: 'La Villa delle Maschere',
+    subtitle: 'Un palazzo sulla laguna illuminato da lanterne, corridoi di specchi e biglietti cifrati.',
+    locationLabel: 'Villa degli Specchi',
+    openingHook:
+      'Le lanterne della laguna si spengono una a una attorno a Villa degli Specchi: dietro ogni sorriso cortese si cela una doppia identità.',
+    atmospheres: [
+      'Il riflesso dell’acqua danza sulle pareti della Galleria degli Specchi mentre',
+      'Le lanterne della laguna oscillano nella brezza notturna mentre',
+      'Dietro le maschere di porcellana e i broccati del salone cresce il sospetto mentre',
+      'L’eco dei passi sul marmo lucido tradisce l’inquietudine degli ospiti mentre',
+    ],
+    missionTitles: [
+      'Il Molo delle Lanterne',
+      'La Galleria degli Specchi',
+      'Il Teatro Privato',
+      'Lo Scrigno del Doge',
+      'La Loggia dei Sussurri',
+    ],
+  },
+  {
+    id: 'ABBOT_ARCHIVE',
+    title: 'L’Archivio delle Ombre',
+    subtitle: 'Un’antica fortezza-biblioteca di pergamene sigillate, chiostri sonori e segreti sepolti.',
+    locationLabel: 'Archivio della Rocca',
+    openingHook:
+      'Le chiavi dell’Archivio della Rocca sono state consegnate agli ospiti: tra scaffali secolari e chiostri echeggianti, nessuno è al sicuro.',
+    atmospheres: [
+      'Le candele illuminano le alte scaffalature dell’Archivio della Rocca mentre',
+      'L’eco del chiostro di pietra amplifica ogni sospiro sospetto mentre',
+      'La polvere delle pergamene antiche danza nella luce fioca del salone mentre',
+      'Sotto lo sguardo severo dei busti di marmo la tensione si taglia col coltello mentre',
+    ],
+    missionTitles: [
+      'Lo Scriptorium Sigillato',
+      'Il Chiostro dell’Eco',
+      'La Volta dei Manoscritti',
+      'La Bilancia dell’Archivista',
+      'Il Sigillo di Ceralacca',
+    ],
+  },
+];
+
+export function selectStoryArc(seed: number): StoryArcDefinition {
+  const idx = Math.abs(seed) % STORY_ARCS.length;
+  return STORY_ARCS[idx];
+}
+
+export function getThemedMissionTitle(state: RoomGameState): string {
+  const arc = STORY_ARCS.find((a) => a.id === state.storyArc?.id) ?? STORY_ARCS[0];
+  const idx = (Math.max(1, state.round) - 1 + (state.seed % arc.missionTitles.length)) % arc.missionTitles.length;
+  return arc.missionTitles[idx];
+}
+
 export function composeGmNarrative(
   state: RoomGameState,
   event: GmNarrationEvent
 ): {chronicle: string; chat: string} {
-  const atmo = pickFreshClause(state, `gm_atmo_${event.type}`, GM_ATMOSPHERE);
+  const arc = STORY_ARCS.find((a) => a.id === state.storyArc?.id);
+  const atmoPool = arc
+    ? [...arc.atmospheres, ...GM_ATMOSPHERE, ...EXTRA_GM_NARRATIVES.ATMOSPHERE]
+    : [...GM_ATMOSPHERE, ...EXTRA_GM_NARRATIVES.ATMOSPHERE];
+  const atmo = pickFreshClause(state, `gm_atmo_${event.type}`, atmoPool);
   const round = state.round;
 
   switch (event.type) {
     case 'MISSION_OPEN': {
-      const stake = pickFreshClause(state, 'gm_miss_open', GM_MISSION_STAKES).replaceAll(
-        '{round}',
-        String(round)
-      );
+      const missionTitle = getThemedMissionTitle(state);
+      const stake = pickFreshClause(state, 'gm_miss_open', [
+        ...GM_MISSION_STAKES,
+        ...EXTRA_GM_NARRATIVES.MISSION_STAKES,
+      ]).replaceAll('{round}', String(round));
       return {
         chronicle: `${atmo} ${stake}${event.eventNote}`,
-        chat: `Giorno ${round}: ${capitalizeFirst(stake)}`,
+        chat: `Giorno ${round} — "${missionTitle}": ${capitalizeFirst(stake)}`,
       };
     }
     case 'MISSION_RESULT': {
@@ -1335,10 +2367,18 @@ export function composeGmNarrative(
       const sabLine =
         event.sabotagers > 0
           ? pickFreshClause(state, 'gm_sab_yes', [
-              `Rilevate ${event.sabotagers} manovre di sabotaggio che hanno frenato il bottino.`,
-              `Qualcuno ha remato contro: ${event.sabotagers} sabotaggi hanno eroso il montepremi della prova.`,
-              `Impronte di tradimento nella prova: ${event.sabotagers} sabotaggi confermati sul conteggio finale.`,
-              `La prova lascia ombre pesanti: ben ${event.sabotagers} azioni di sabotaggio hanno ridotto l’incasso.`,
+              event.sabotagers === 1
+                ? 'Rilevata 1 manovra di sabotaggio che ha frenato il bottino.'
+                : `Rilevate ${event.sabotagers} manovre di sabotaggio che hanno frenato il bottino.`,
+              event.sabotagers === 1
+                ? 'Qualcuno ha remato contro: 1 sabotaggio ha eroso il montepremi della prova.'
+                : `Qualcuno ha remato contro: ${event.sabotagers} sabotaggi hanno eroso il montepremi della prova.`,
+              event.sabotagers === 1
+                ? 'Impronta di tradimento nella prova: 1 sabotaggio confermato sul conteggio finale.'
+                : `Impronte di tradimento nella prova: ${event.sabotagers} sabotaggi confermati sul conteggio finale.`,
+              event.sabotagers === 1
+                ? 'La prova lascia un’ombra pesante: 1 azione di sabotaggio ha ridotto l’incasso.'
+                : `La prova lascia ombre pesanti: ben ${event.sabotagers} azioni di sabotaggio hanno ridotto l’incasso.`,
             ])
           : pickFreshClause(state, 'gm_sab_no', [
               'Nessun sabotaggio rilevato: il gruppo ha lavorato compatto.',
@@ -1350,10 +2390,10 @@ export function composeGmNarrative(
       return {chronicle: full, chat: full};
     }
     case 'ROUND_TABLE_OPEN': {
-      const line = pickFreshClause(state, 'gm_rt_open', GM_ROUND_TABLE_OPEN).replaceAll(
-        '{round}',
-        String(round)
-      );
+      const line = pickFreshClause(state, 'gm_rt_open', [
+        ...GM_ROUND_TABLE_OPEN,
+        ...EXTRA_GM_NARRATIVES.ROUND_TABLE_OPEN,
+      ]).replaceAll('{round}', String(round));
       return {chronicle: `${atmo} ${line.charAt(0).toLowerCase()}${line.slice(1)}`, chat: line};
     }
     case 'BANISHMENT_OPEN': {
@@ -1376,12 +2416,12 @@ export function composeGmNarrative(
     case 'BANISHMENT_REVEAL': {
       const pool =
         event.revealedRole === 'TRAITOR'
-          ? GM_BANISH_TRAITOR
+          ? [...GM_BANISH_TRAITOR, ...EXTRA_GM_NARRATIVES.BANISH_TRAITOR]
           : event.revealedRole === 'FAITHFUL'
-            ? GM_BANISH_FAITHFUL
-            : GM_BANISH_HIDDEN;
-      const verdict = pickFreshClause(state, `gm_ban_${event.revealedRole}`, pool).replaceAll(
-        '{name}',
+            ? [...GM_BANISH_FAITHFUL, ...EXTRA_GM_NARRATIVES.BANISH_FAITHFUL]
+            : [...GM_BANISH_HIDDEN, ...EXTRA_GM_NARRATIVES.BANISH_HIDDEN];
+      const verdict = applyGenderTokens(
+        pickFreshClause(state, `gm_ban_${event.revealedRole}`, pool).replaceAll('{name}', event.name),
         event.name
       );
       return {
@@ -1390,27 +2430,39 @@ export function composeGmNarrative(
       };
     }
     case 'NIGHT_OPEN': {
-      const body = pickFreshClause(state, 'gm_night_open', GM_NIGHT_OPEN).replaceAll(
-        '{round}',
-        String(round)
-      );
+      const body = pickFreshClause(state, 'gm_night_open', [
+        ...GM_NIGHT_OPEN,
+        ...EXTRA_GM_NARRATIVES.NIGHT_OPEN,
+      ]).replaceAll('{round}', String(round));
       return {
         chronicle: `${atmo} ${body}`,
         chat: `Notte ${round} sul Castello: ogni giocatore completa in segreto la propria scelta sul telefono.`,
       };
     }
     case 'BREAKFAST_MURDER': {
-      const line = pickFreshClause(state, 'gm_b_murder', GM_BREAKFAST_MURDER)
-        .replaceAll('{name}', event.victimName)
-        .replaceAll('{round}', String(round + 1));
+      const line = applyGenderTokens(
+        pickFreshClause(state, 'gm_b_murder', [
+          ...GM_BREAKFAST_MURDER,
+          ...EXTRA_GM_NARRATIVES.BREAKFAST_MURDER,
+        ])
+          .replaceAll('{name}', event.victimName)
+          .replaceAll('{round}', String(round + 1)),
+        event.victimName
+      );
       return {chronicle: line, chat: line};
     }
     case 'BREAKFAST_SHIELD': {
-      const line = pickFreshClause(state, 'gm_b_shield', GM_BREAKFAST_SHIELD);
+      const line = pickFreshClause(state, 'gm_b_shield', [
+        ...GM_BREAKFAST_SHIELD,
+        ...EXTRA_GM_NARRATIVES.BREAKFAST_SHIELD,
+      ]);
       return {chronicle: line, chat: line};
     }
     case 'BREAKFAST_RECRUIT': {
-      const line = pickFreshClause(state, 'gm_b_recruit', GM_BREAKFAST_RECRUIT);
+      const line = pickFreshClause(state, 'gm_b_recruit', [
+        ...GM_BREAKFAST_RECRUIT,
+        ...EXTRA_GM_NARRATIVES.BREAKFAST_RECRUIT,
+      ]);
       return {chronicle: line, chat: line};
     }
     case 'FIRE_OF_TRUTH_OPEN': {

@@ -10,16 +10,20 @@ import {
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
+import {getAvatarById} from '../engine/avatars.ts';
 import {ARCHETYPES} from '../engine/personalities.ts';
 import type {ClientGameView, MatchTactics, Role, TacticsPreset} from '../engine/types.ts';
 import {TACTICS_PRESETS} from '../engine/types.ts';
 import {FeedbackModal} from './FeedbackSection.tsx';
+import {AvatarPickerSelector, PlayerAvatar} from './PlayerAvatar.tsx';
 
 interface LobbyViewProps {
   view: ClientGameView;
   error: string | null;
   onLeave: () => void;
   onUpdateTactics: (patch: Partial<MatchTactics>) => void;
+  onChangeAvatar: (avatarId: string) => void;
+  onReshuffleBotAvatars: () => void;
   onLaunch: (forcedRole?: Role) => void;
 }
 
@@ -28,6 +32,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   error,
   onLeave,
   onUpdateTactics,
+  onChangeAvatar,
+  onReshuffleBotAvatars,
   onLaunch,
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
@@ -41,6 +47,9 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const humanCount = view.players.filter((p) => !p.isBot).length;
   const botCount = view.players.filter((p) => p.isBot).length;
   const canStart = view.players.length >= 4;
+  const otherHumanAvatarIds = view.players
+    .filter((p) => !p.isBot && p.id !== view.meId && p.avatarId)
+    .map((p) => p.avatarId as string);
 
   const copyCode = async () => {
     try {
@@ -72,35 +81,35 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-transparent text-[#ECECE8] pb-24 lg:pb-10">
+    <div className="min-h-[100dvh] bg-transparent text-[#ECECE8] pb-[calc(6.75rem+env(safe-area-inset-bottom))] lg:pb-10">
       {/* Compact Sticky Top Bar */}
-      <header className="sticky top-0 z-30 h-14 border-b border-white/8 bg-[#0E1012]/82 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0E1012]/90 backdrop-blur-md pt-safe">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={onLeave}
-            className="min-h-[40px] inline-flex items-center gap-2 text-sm text-[#A2A7B0] hover:text-white transition-colors cursor-pointer"
+            className="min-h-[44px] pr-2 inline-flex items-center gap-1.5 text-sm text-[#A2A7B0] hover:text-white transition-colors cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Esci</span>
           </button>
 
-          <div className="text-center truncate">
-            <span className="font-display text-base font-semibold text-[#E9D39D]">
+          <div className="text-center truncate min-w-0">
+            <span className="font-display text-sm sm:text-base font-semibold text-[#E9D39D]">
               {isSolo ? 'Lobby Offline' : `Stanza ${view.roomCode}`}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <span className="font-mono text-xs text-[#A2A7B0] tabular-nums whitespace-nowrap">
-              {view.players.length}/12 posti
+              {view.players.length}/12
             </span>
             <button
               type="button"
               onClick={() => setFeedbackOpen(true)}
               aria-label="Invia consiglio o segnala bug"
               title="Invia consiglio o segnala bug"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-[#E9D39D] transition-colors cursor-pointer"
             >
               <MessageSquarePlus className="w-4 h-4" />
             </button>
@@ -108,7 +117,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6">
         {/* Room Share Bar (Multiplayer only) */}
         {!isSolo && (
           <section className="rounded-2xl border border-[#C9A45C]/30 bg-[#15181C]/86 backdrop-blur-sm p-5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -162,21 +171,38 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </span>
             </div>
 
+            {/* In-Lobby Avatar Picker so player can switch portrait anytime and see bots draw from residual */}
+            {me && (
+              <div className="mt-3 mb-2">
+                <AvatarPickerSelector
+                  selectedAvatarId={me.avatarId || 'av_01'}
+                  onSelectAvatar={onChangeAvatar}
+                  playerName={me.name}
+                  accentHex={me.accentHex}
+                  takenByOthersIds={otherHumanAvatarIds}
+                  compact
+                  onReshuffleBots={isHost && botCount > 0 ? onReshuffleBotAvatars : undefined}
+                />
+              </div>
+            )}
+
             <ul className="divide-y divide-white/6 mt-2">
               {view.players.map((p) => {
                 const arch = p.archetype ? ARCHETYPES[p.archetype] : null;
+                const avatarDef = getAvatarById(p.avatarId);
                 return (
                   <li
                     key={p.id}
-                    className="py-3 flex items-center justify-between gap-3"
+                    className="py-2.5 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-semibold text-[#0E1012] shrink-0"
-                        style={{backgroundColor: p.accentHex}}
-                      >
-                        {p.initials}
-                      </div>
+                      <PlayerAvatar
+                        avatarId={p.avatarId}
+                        initials={p.initials}
+                        accentHex={p.accentHex}
+                        name={p.name}
+                        size="md"
+                      />
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#F4F3EE] truncate">
                           {p.name}
@@ -184,11 +210,11 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                         </p>
                         <p className="text-xs text-[#8E949E] truncate">
                           {p.isBot && arch
-                            ? `PNG · ${arch.label}`
+                            ? `PNG · ${arch.label}${avatarDef ? ` · ${avatarDef.label}` : ''}`
                             : p.isHost
-                              ? 'Creatore stanza'
+                              ? `Creatore stanza${avatarDef ? ` · ${avatarDef.label}` : ''}`
                               : p.connected
-                                ? 'Connesso'
+                                ? `Connesso${avatarDef ? ` · ${avatarDef.label}` : ''}`
                                 : 'Riconnessione...'}
                         </p>
                       </div>
@@ -253,7 +279,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                     type="button"
                     disabled={!isHost}
                     onClick={() => applyPreset(preset.id)}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    className={`min-h-[44px] px-2 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                       view.tactics.preset === preset.id
                         ? 'border-[#C9A45C] bg-[#C9A45C]/14 text-[#E9D39D]'
                         : 'border-white/10 bg-[#0E1012] text-[#A2A7B0] hover:text-white'
@@ -277,7 +303,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateTactics({preset: 'CUSTOM', traitorCount: val})}
-                      className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                      className={`min-h-[42px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
                         view.tactics.traitorCount === val
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'
@@ -305,7 +331,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateTactics({preset: 'CUSTOM', shieldMode: opt.v})}
-                      className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                      className={`min-h-[42px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
                         view.tactics.shieldMode === opt.v
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'
@@ -333,7 +359,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateTactics({preset: 'CUSTOM', tieBreaker: opt.v})}
-                      className={`min-h-[38px] px-1 rounded-lg text-xs font-medium transition-colors truncate cursor-pointer disabled:cursor-not-allowed ${
+                      className={`min-h-[42px] px-1 rounded-lg text-xs font-medium transition-colors truncate cursor-pointer disabled:cursor-not-allowed ${
                         view.tactics.tieBreaker === opt.v
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'
@@ -361,7 +387,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateTactics({preset: 'CUSTOM', turnDurationSec: opt.v})}
-                      className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                      className={`min-h-[42px] rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
                         view.tactics.turnDurationSec === opt.v
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'
@@ -389,7 +415,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateTactics({preset: 'CUSTOM', gmIntensity: opt.v})}
-                      className={`min-h-[38px] px-1 rounded-lg text-xs font-medium transition-colors truncate cursor-pointer disabled:cursor-not-allowed ${
+                      className={`min-h-[42px] px-1 rounded-lg text-xs font-medium transition-colors truncate cursor-pointer disabled:cursor-not-allowed ${
                         view.tactics.gmIntensity === opt.v
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'
@@ -402,8 +428,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </div>
 
               {/* Boolean Toggles */}
-              <div className="rounded-xl border border-white/8 bg-[#101316] p-3.5 flex flex-col justify-between gap-2.5">
-                <label className="flex items-center justify-between gap-2 text-xs text-[#C4C7CE] cursor-pointer">
+              <div className="rounded-xl border border-white/8 bg-[#101316] p-3.5 flex flex-col justify-between gap-1">
+                <label className="min-h-[40px] flex items-center justify-between gap-2 text-xs text-[#C4C7CE] cursor-pointer">
                   <span>Reclutamento (se resta 1 Traditore)</span>
                   <input
                     type="checkbox"
@@ -412,10 +438,10 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                     onChange={(e) =>
                       onUpdateTactics({preset: 'CUSTOM', recruitmentEnabled: e.target.checked})
                     }
-                    className="w-4 h-4 accent-[#C9A45C]"
+                    className="w-5 h-5 accent-[#C9A45C] shrink-0"
                   />
                 </label>
-                <label className="flex items-center justify-between gap-2 text-xs text-[#C4C7CE] cursor-pointer">
+                <label className="min-h-[40px] flex items-center justify-between gap-2 text-xs text-[#C4C7CE] cursor-pointer">
                   <span>Nascondi identità nel Finale</span>
                   <input
                     type="checkbox"
@@ -424,7 +450,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                     onChange={(e) =>
                       onUpdateTactics({preset: 'CUSTOM', hideFinalRoles: e.target.checked})
                     }
-                    className="w-4 h-4 accent-[#C9A45C]"
+                    className="w-5 h-5 accent-[#C9A45C] shrink-0"
                   />
                 </label>
               </div>
@@ -434,21 +460,21 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             {isSolo && (
               <div className="mt-4 rounded-xl border border-white/8 bg-[#101316] p-3.5">
                 <p className="text-xs font-medium text-[#A2A7B0] mb-2">
-                  Ruolo desiderato (solo per test in Modalità Singola)
+                  Ruolo desiderato (solo per Modalità Singola)
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       {v: 'RANDOM', l: 'Casuale'},
-                      {v: 'FAITHFUL', l: 'Prova da Leale'},
-                      {v: 'TRAITOR', l: 'Prova da Traditore'},
+                      {v: 'FAITHFUL', l: 'Da Leale'},
+                      {v: 'TRAITOR', l: 'Da Traditore'},
                     ] as const
                   ).map((opt) => (
                     <button
                       key={opt.v}
                       type="button"
                       onClick={() => setSoloRoleChoice(opt.v)}
-                      className={`min-h-[40px] px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`min-h-[44px] px-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                         soloRoleChoice === opt.v
                           ? 'bg-[#C9A45C] text-[#0E1012] font-semibold'
                           : 'bg-[#191D23] text-[#A2A7B0] hover:text-white'

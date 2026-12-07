@@ -27,6 +27,13 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
 }
 
 /* Safe area support for mobile standalone PWA */
@@ -36,6 +43,15 @@
 
 .pt-safe {
   padding-top: env(safe-area-inset-top);
+}
+
+/* Clean horizontal thumb scrollers on mobile */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Subtle custom scrollbars */

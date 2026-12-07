@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {getAvatarById, getRandomAvatarId} from '../engine/avatars.ts';
 import {
   createInitialRoomState,
   handleChatSubmission,
@@ -6,6 +7,7 @@ import {
   projectStateForPlayer,
   startMatch,
   submitPlayerAction,
+  updatePlayerAvatar,
   updateRoomTactics,
 } from '../engine/gameMaster.ts';
 import type {
@@ -20,6 +22,7 @@ import type {
 
 const PLAYER_ID_KEY = 'traditori_player_id';
 const PLAYER_NAME_KEY = 'traditori_player_name';
+const PLAYER_AVATAR_KEY = 'traditori_player_avatar_id';
 const SOLO_SAVE_KEY = 'traditori_solo_offline_save_v1';
 
 function getOrCreatePlayerId(): string {
@@ -91,6 +94,14 @@ export function useGameSession(
   const [playerName, setPlayerNameState] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return localStorage.getItem(PLAYER_NAME_KEY) || '';
+  });
+  const [playerAvatarId, setPlayerAvatarIdState] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'av_01';
+    const saved = localStorage.getItem(PLAYER_AVATAR_KEY);
+    if (saved && getAvatarById(saved)) return saved;
+    const initial = getRandomAvatarId();
+    localStorage.setItem(PLAYER_AVATAR_KEY, initial);
+    return initial;
   });
   const [view, setView] = useState<ClientGameView | null>(null);
   const [wsStatus, setWsStatus] = useState<'IDLE' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING'>('IDLE');
@@ -217,10 +228,11 @@ export function useGameSession(
         type: 'CREATE_ROOM',
         playerId,
         playerName: cleanName,
+        avatarId: playerAvatarId,
         tactics,
       });
     },
-    [openWebSocket, playerId, setPlayerName]
+    [openWebSocket, playerAvatarId, playerId, setPlayerName]
   );
 
   // Join existing online multiplayer room
@@ -240,11 +252,12 @@ export function useGameSession(
           roomCode: cleanCode,
           playerId,
           playerName: cleanName,
+          avatarId: playerAvatarId,
         },
         {roomCode: cleanCode, name: cleanName}
       );
     },
-    [openWebSocket, playerId, setPlayerName]
+    [openWebSocket, playerAvatarId, playerId, setPlayerName]
   );
 
   // Create offline solo lobby
@@ -259,13 +272,46 @@ export function useGameSession(
         mode: 'SOLO_OFFLINE',
         hostId: playerId,
         hostName: cleanName,
+        hostAvatarId: playerAvatarId,
         tactics,
       });
       persistSoloState(state);
       setView(projectStateForPlayer(state, playerId));
     },
-    [closeSocket, persistSoloState, playerId, setPlayerName]
+    [closeSocket, persistSoloState, playerAvatarId, playerId, setPlayerName]
   );
+
+  const setPlayerAvatarId = useCallback(
+    (nextAvatarId: string) => {
+      if (!getAvatarById(nextAvatarId)) return;
+      setPlayerAvatarIdState(nextAvatarId);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(PLAYER_AVATAR_KEY, nextAvatarId);
+      }
+      if (soloStateRef.current) {
+        updatePlayerAvatar(soloStateRef.current, playerId, nextAvatarId);
+        persistSoloState(soloStateRef.current);
+        setView(projectStateForPlayer(soloStateRef.current, playerId));
+        return;
+      }
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({type: 'UPDATE_AVATAR', avatarId: nextAvatarId}));
+      }
+    },
+    [persistSoloState, playerId]
+  );
+
+  const reshuffleBotAvatars = useCallback(() => {
+    if (soloStateRef.current) {
+      updatePlayerAvatar(soloStateRef.current, playerId, 'RESHUFFLE_BOTS');
+      persistSoloState(soloStateRef.current);
+      setView(projectStateForPlayer(soloStateRef.current, playerId));
+      return;
+    }
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({type: 'UPDATE_AVATAR', avatarId: 'RESHUFFLE_BOTS'}));
+    }
+  }, [persistSoloState, playerId]);
 
   // Resume saved solo offline match
   const resumeSoloOffline = useCallback(() => {
@@ -429,6 +475,9 @@ export function useGameSession(
     playerId,
     playerName,
     setPlayerName,
+    playerAvatarId,
+    setPlayerAvatarId,
+    reshuffleBotAvatars,
     view,
     wsStatus,
     error,

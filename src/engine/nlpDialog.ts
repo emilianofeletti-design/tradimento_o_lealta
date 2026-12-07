@@ -4,21 +4,33 @@ import {adjustPair, decideBotBanishmentVote} from './decisionTree.ts';
 import {composeNpcUtterance, type NpcDialogueScenario} from './nlgCorpus.ts';
 
 export type DialogIntentType =
+  | 'CLARIFY_UNCLEAR' // "???", "asdfghj", emojis, garbled text
+  | 'ASK_RULES' // "Come si gioca?", "Come funziona lo scudo?", "Che cos'è il fuoco della verità?"
+  | 'DISCUSS_FIRE_OF_TRUTH' // "Chiudiamo al fuoco?", "Lanciamo polvere rossa"
+  | 'SOCIAL_POLITE' // "Grazie Lorenzo", "Scusa ho sbagliato", "Aspetta un attimo", "Io passo"
+  | 'ACCUSE_PAIR' // "Lorenzo e Giulia sono complici!"
+  | 'TENSION_REACTION' // "No vabbè ci stanno fregando", "Se sbagliamo questo voto siamo nei guai", "Che ansia"
+  | 'FEAR_NIGHT' // "Ho paura che stanotte mi uccidano"
+  | 'RECONSIDER_TARGET' // "E se invece fosse innocente?" (anaphoric doubt on recent suspect)
   | 'COMPARE_TWO' // "Meglio votare X o Y?", "Tra X e Y chi è traditore?"
   | 'ASK_OPINION_ON_PLAYER' // "Cosa pensi di X?", "Ti fidi di X?", "E di X?"
-  | 'ASK_TARGET' // "Chi votiamo?", "Chi è il traditore?", "Cosa facciamo?"
-  | 'ASK_TRUST_ME' // "Ti fidi di me?", "Sospetti di me?"
+  | 'ASK_TARGET' // "Chi votiamo?", "Chi è il traditore?", "Cosa facciamo?", "E tu?"
+  | 'ASK_GAME_STATUS' // "Quanti traditori rimasti?", "A che punto siamo?"
+  | 'ASK_TRUST_ME' // "Ti fidi di me?", "Sospetti di me?", "Perché dubitate di me?"
   | 'ASK_ROLE_INTERROGATE' // "Sei un traditore?", "Sei leale?", "Stai mentendo?"
-  | 'CLAIM_INNOCENCE' // "Io sono leale", "Non sono un traditore"
+  | 'CLAIM_INNOCENCE' // "Io sono leale", "Non sono un traditore", "Mi state accusando a caso!"
   | 'ACCUSE_MENTIONED' // "Secondo me è X", "X è traditore", "Non mi fido di X"
   | 'DEFEND_MENTIONED' // "X è innocente", "Mi fido di X", "Non votate X"
-  | 'PROPOSE_ALLIANCE' // "Alleiamoci", "Votiamo insieme", "Facciamo un patto"
-  | 'DISCUSS_SHIELD' // "Ho lo scudo", "Chi ha lo scudo?"
-  | 'DISCUSS_MISSION' // "La prova", "Chi ha sabotato?", "Montepremi"
+  | 'COMMENT_DEAD_PLAYER' // "Peccato per Elena", "Meno male che Matteo era traditore"
+  | 'PROPOSE_ALLIANCE' // "Alleiamoci", "Votiamo insieme", "Facciamo un patto", "Vieni con me su X?"
+  | 'ASK_CHANGED_MIND' // "Hai cambiato idea?", "Ti ho convinto?", "Cambieresti voto?"
+  | 'CLAIM_SHIELD' // "Ho lo scudo", "Sono protetto"
+  | 'ASK_SHIELD' // "Chi ha lo scudo?", "Secondo voi qualcuno ha lo scudo?"
+  | 'DISCUSS_MISSION' // "La prova", "Chi ha sabotato?", "Montepremi", "Indizi dal dossier"
   | 'DISCUSS_EAVESDROP' // "Ho sentito", "Sussurri", "Origliato"
-  | 'ASK_WHY_REASON' // "Perché?", "Spiegati", "Che prove hai?"
-  | 'AGREE' // "Sono d'accordo", "Hai ragione", "Ci sto", "Esatto"
-  | 'DISAGREE' // "Non sono d'accordo", "Ti sbagli", "Non è vero"
+  | 'ASK_WHY_REASON' // "Perché?", "Spiegati", "Che prove hai?", "Davvero?"
+  | 'AGREE' // "Sono d'accordo", "Hai ragione", "Ci sto", "Esatto", "Sì", "Ok"
+  | 'DISAGREE' // "Non sono d'accordo", "Ti sbagli", "Non è vero", "No"
   | 'UNCERTAINTY' // "Non so chi votare", "Sono confuso", "Troppi dubbi"
   | 'GREETING' // "Ciao", "Ehi", "Salve"
   | 'GENERAL';
@@ -31,6 +43,8 @@ export interface ParsedDialogIntent {
   mentionedPlayer?: Player;
   /** Secondary player for 2-way comparisons ("Tra X e Y") */
   secondaryPlayer?: Player;
+  /** Eliminated player mentioned in conversation */
+  mentionedDeadPlayer?: Player;
   /** All living players mentioned in order of appearance */
   allMentioned: Player[];
   isDirectQuestion: boolean;
@@ -48,6 +62,16 @@ function normalizeItalian(text: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[’`´]/g, "'")
+    .replace(/\b(nn|n)\b/g, 'non')
+    .replace(/\bsn\b/g, 'sono')
+    .replace(/\bki\b/g, 'chi')
+    .replace(/\bke\b/g, 'che')
+    .replace(/\b(xke|xche|pk|pke)\b/g, 'perche')
+    .replace(/\bxo\b/g, 'pero')
+    .replace(/\bx\b/g, 'per')
+    .replace(/\bcmq\b/g, 'comunque')
+    .replace(/\bmika\b/g, 'mica')
+    .replace(/\b(bho|boooh|booh)\b/g, 'boh')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -59,14 +83,17 @@ function escapeRegex(s: string): string {
 /**
  * Extracts all mentioned living players in exact order of appearance in the user's message.
  */
-function extractMentionedPlayers(normalized: string, state: RoomGameState): Player[] {
-  const alivePlayers = state.players.filter((p) => p.alive);
+function extractMentionedPlayers(
+  normalized: string,
+  state: RoomGameState,
+  includeDead = false
+): Player[] {
+  const pool = includeDead ? state.players : state.players.filter((p) => p.alive);
   const found: Array<{player: Player; index: number}> = [];
 
-  for (const p of alivePlayers) {
+  for (const p of pool) {
     const pNorm = normalizeItalian(p.name);
     if (!pNorm) continue;
-    // Match whole word or first name token so short names don't falsely match inside words
     const firstToken = pNorm.split(' ')[0];
     const reFull = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(pNorm)}(?:$|[^a-z0-9])`);
     const matchFull = reFull.exec(normalized);
@@ -97,27 +124,104 @@ function matchesAny(norm: string, patterns: readonly string[]): boolean {
 function isNegatedNear(norm: string, keyword: string): boolean {
   const idx = norm.indexOf(keyword);
   if (idx === -1) return false;
-  const windowBefore = norm.slice(Math.max(0, idx - 22), idx);
+  const windowBefore = norm.slice(Math.max(0, idx - 24), idx);
   return /\b(non|mai|mica|neanche|nemmeno|nessun|niente)\b/.test(windowBefore);
+}
+
+export interface DialogChannelContext {
+  channel: 'PUBLIC' | 'WHISPER' | 'TRAITORS';
+  partnerBotId?: string;
+}
+
+/**
+ * Resolves the most recently discussed living player strictly within the active channel/thread
+ * so private whispers with Character A never leak into Character B's whisper thread or public Round Table chat.
+ */
+function resolveRecentTopicTarget(
+  state: RoomGameState,
+  speakerId?: string,
+  excludeId?: string,
+  ctx?: DialogChannelContext
+): Player | undefined {
+  const recentTexts: string[] = [];
+
+  if (ctx?.channel === 'WHISPER' && ctx.partnerBotId && speakerId) {
+    recentTexts.push(
+      ...state.whispers
+        .filter(
+          (w) =>
+            (w.senderId === speakerId && w.receiverId === ctx.partnerBotId) ||
+            (w.senderId === ctx.partnerBotId && w.receiverId === speakerId)
+        )
+        .slice(-4)
+        .reverse()
+        .map((w) => w.text)
+    );
+    // Gentle fallback to recent public table context only if this 1-on-1 thread hasn't named anyone yet
+    recentTexts.push(
+      ...state.chat
+        .filter((m) => m.channel === 'PUBLIC')
+        .slice(-4)
+        .reverse()
+        .map((m) => m.text)
+    );
+  } else if (ctx?.channel === 'TRAITORS') {
+    recentTexts.push(
+      ...state.chat
+        .filter((m) => m.channel === 'TRAITORS')
+        .slice(-4)
+        .reverse()
+        .map((m) => m.text),
+      ...state.chat
+        .filter((m) => m.channel === 'PUBLIC')
+        .slice(-4)
+        .reverse()
+        .map((m) => m.text)
+    );
+  } else {
+    // PUBLIC channel: strictly public chat only (never leak private whispers!)
+    recentTexts.push(
+      ...state.chat
+        .filter((m) => m.channel === 'PUBLIC')
+        .slice(-6)
+        .reverse()
+        .map((m) => m.text)
+    );
+  }
+
+  for (const t of recentTexts) {
+    const mentioned = extractMentionedPlayers(normalizeItalian(t), state, false).filter(
+      (p) => p.id !== speakerId && p.id !== excludeId && p.id !== ctx?.partnerBotId
+    );
+    if (mentioned.length > 0) return mentioned[0];
+  }
+  return undefined;
 }
 
 /**
  * Deep Deterministic Italian NLU Parser.
  * Distinguishes vocatives, dual comparisons, negation scope, follow-up questions,
- * accusations, defenses, alliances, shield claims, and interrogation.
+ * accusations, defenses, dead-player references, shield claims vs queries, and interrogation.
  */
 export function parsePlayerIntent(
   text: string,
   state: RoomGameState,
-  speakerId?: string
+  speakerId?: string,
+  ctx?: DialogChannelContext
 ): ParsedDialogIntent {
   const clean = text.trim();
   const norm = normalizeItalian(clean);
-  const isQuestion = norm.includes('?') || /^(chi|cosa|che|perche|come|dove|quando|quale|quali|sei|ti|mi|hai|avete|siete|vuoi|vogliamo|possiamo|meglio)\b/.test(norm);
+  const isQuestion =
+    norm.includes('?') ||
+    /^(chi|cosa|che cosa|che ne|perche|come|dove|quando|quale|quali|quanti|quante|sei sicuro|sei sicura|sei un|sei una|sei leale|sei tradit|ti fidi|ti sembra|vi fidate|avete|siete|vuoi|vogliamo|possiamo|meglio)\b/.test(
+      norm
+    );
   const hasNegation = /\b(non|mai|mica|nessun|neanche|nemmeno|niente)\b/.test(norm);
 
-  // Exclude speaker's own name from target mentions unless needed
-  const rawMentions = extractMentionedPlayers(norm, state);
+  const rawMentions = extractMentionedPlayers(norm, state, false);
+  const deadMentions = extractMentionedPlayers(norm, state, true).filter(
+    (p) => !p.alive && p.id !== speakerId
+  );
   const otherMentions = speakerId
     ? rawMentions.filter((p) => p.id !== speakerId)
     : rawMentions;
@@ -140,8 +244,10 @@ export function parsePlayerIntent(
     const isComparisonText =
       matchesAny(norm, [' o ', ' oppure ', ' tra ', ' fra ', ' meglio ', ' rispetto ', ' invece ']) &&
       !norm.startsWith(`${firstNorm},`);
+    const isPairText =
+      norm.startsWith(`${firstNorm} e `) && !norm.startsWith(`${firstNorm},`);
 
-    if (startsWithFirst && !isComparisonText) {
+    if (startsWithFirst && !isComparisonText && !isPairText) {
       addressedPlayer = first;
       mentionedPlayer = otherMentions[1];
       secondaryPlayer = otherMentions[2];
@@ -166,12 +272,155 @@ export function parsePlayerIntent(
     addressedPlayer,
     mentionedPlayer,
     secondaryPlayer,
+    mentionedDeadPlayer: deadMentions[0],
     allMentioned: otherMentions,
     isDirectQuestion: isQuestion,
     hasNegation,
     rawText: clean,
     normalized: norm,
   };
+
+  // -1. Unclear / Gibberish / Pure punctuation or emojis ("???", "😂😂😂", "asdfghjkl") -> ask cleanly for clarity
+  const alphaOnly = norm.replace(/[^a-z]/g, '');
+  const looksLikeKeyboardMash =
+    alphaOnly.length >= 6 &&
+    !norm.includes(' ') &&
+    (!/[aeiou]/.test(alphaOnly) || /[bcdfghjklmnpqrstvwxyz]{5,}/.test(alphaOnly));
+  if (alphaOnly.length === 0 || looksLikeKeyboardMash) {
+    return {...base, type: 'CLARIFY_UNCLEAR'};
+  }
+
+  // -0.5. Rules & Game Mechanics Questions ("Come si gioca?", "Che cos'è il fuoco della verità?")
+  if (
+    matchesAny(norm, [
+      'come si gioca',
+      'come funziona il gioco',
+      'quali sono le regole',
+      'spiegami le regole',
+      'regole del gioco',
+      'come si vince',
+      'quante fasi',
+      'cos\'e il fuoco',
+      'cosa e il fuoco',
+      'che cos\'e il fuoco',
+      'che cosa e il fuoco',
+    ])
+  ) {
+    return {...base, type: 'ASK_RULES', isDirectQuestion: true};
+  }
+
+  // -0.4. Fire of Truth endgame discussion ("Chiudiamo al fuoco della verità?", "Lanciamo polvere rossa")
+  if (
+    matchesAny(norm, [
+      'fuoco della verita',
+      'polvere rossa',
+      'polvere verde',
+      'chiudiamo al fuoco',
+      'fermiamoci al fuoco',
+      'chiudiamo il gioco',
+      'braciere finale',
+    ])
+  ) {
+    return {...base, type: 'DISCUSS_FIRE_OF_TRUTH'};
+  }
+
+  // -0.3. Polite social cues / apologies / pauses ("Scusa ho sbagliato", "Grazie Lorenzo", "Aspetta un attimo", "Io passo")
+  // Never let "aspetta Giulia, perché la difendi?" hijack real questions!
+  if (
+    matchesAny(norm, [
+      'scusa ho sbagliato',
+      'mi sono sbagliato',
+      'mi sono sbagliata',
+      'ho sbagliato',
+      'scusate',
+      'aspetta un attimo',
+      'aspettate',
+      'un attimo',
+      'io passo',
+      'passo il turno',
+      'spero che vinciamo',
+      'speriamo di vincere',
+      'forza leali',
+      'in bocca al lupo',
+    ]) ||
+    (!isQuestion && /^(grazie|scusa|prego|tranquillo|tranquilla|passo)\b/.test(norm) && norm.length < 48) ||
+    (!isQuestion && !mentionedPlayer && /^aspetta\b/.test(norm) && norm.length < 36)
+  ) {
+    return {...base, type: 'SOCIAL_POLITE'};
+  }
+
+  // -0.25. Fear of Night Murder ("Ho paura che stanotte i traditori mi facciano fuori", "Stanotte mi uccidono")
+  if (
+    matchesAny(norm, [
+      'paura che stanotte',
+      'stanotte mi facciano fuori',
+      'stanotte mi uccid',
+      'stanotte mi elimin',
+      'stanotte mi colpis',
+      'mi facciano fuori stanotte',
+      'mi uccidano stanotte',
+      'mi uccidono stanotte',
+      'mi fanno fuori stanotte',
+      'paura di morire stanotte',
+      'paura di uscire stanotte',
+      'paura di uscire',
+      'paura della notte',
+      'paura per stanotte',
+      'temo di uscire stanotte',
+      'stanotte tocca a me',
+      'stanotte mi elimin',
+      'mi eliminano stanotte',
+    ])
+  ) {
+    return {...base, type: 'FEAR_NIGHT'};
+  }
+
+  // -0.2. Short direct follow-ups ("E tu?", "Tu?", "Davvero?", "Sul serio?", "Sì", "Ok", "No")
+  if (/^(e tu|tu|e voi|voi|tu invece|tu chi)\??$/.test(norm)) {
+    return {...base, type: 'ASK_TARGET', isDirectQuestion: true};
+  }
+  if (/^(davvero|sul serio|sicuro|sicura|ma davvero|veramente|sei sicuro|sei sicura)\??$/.test(norm)) {
+    return {...base, type: 'ASK_WHY_REASON', isDirectQuestion: true};
+  }
+  if (/^(si|ok|okay|certo|vero|gia|yep|fatto|giusto|esatto|concordo|d'accordo|d accordo)[!.]*$/.test(norm)) {
+    return {...base, type: 'AGREE'};
+  }
+  if (/^(no|nah|macche|mai|nope)[!.]*$/.test(norm)) {
+    return {...base, type: 'DISAGREE'};
+  }
+
+  // 0. Discuss Eavesdrop / Whispers FIRST ("Ho sentito Lorenzo e Sofia sussurrare nei corridoi")
+  if (
+    matchesAny(norm, [
+      'origli',
+      'sussurr',
+      'bisbigli',
+      'ho sentito',
+      'corridoi',
+      'parlavate',
+      'parlavano piano',
+      'parlava piano',
+      'parlare piano',
+      'confabul',
+      'complotto',
+      'in segreto',
+      'di nascosto',
+      'beccati',
+      'beccato a parlare',
+      'visti parlare',
+    ])
+  ) {
+    return {...base, type: 'DISCUSS_EAVESDROP'};
+  }
+
+  // 0.5. Accuse Pair of Accomplices ("Lorenzo e Giulia sono complici!", "X e Y si coprono")
+  if (
+    mentionedPlayer &&
+    secondaryPlayer &&
+    matchesAny(norm, ['complic', 'si coprono', 'lavorano insieme', 'sono tradit', 'sono i tradit', 'd\'accordo tra loro', 'in combutta', 'giocano insieme per la torre'])
+  ) {
+    return {...base, type: 'ACCUSE_PAIR'};
+  }
 
   // 1. Compare Two Players ("Tra Lorenzo e Elena chi votiamo?", "Meglio Sofia o Matteo?")
   if (
@@ -183,9 +432,48 @@ export function parsePlayerIntent(
     return {...base, type: 'COMPARE_TWO'};
   }
 
-  // 2. Ask Why / Follow-up Reason ("Perché?", "Spiegati", "Che prove hai?", "Su che basi?")
+  // 1b. Self-defense / "Perché dubitate di me?" / "Io sono leale, perché...?" BEFORE generic WHY!
+  const selfInnocenceCue = matchesAny(norm, [
+    'io sono leale',
+    'sono leale',
+    'sono innocente',
+    'sono pulito',
+    'sono pulita',
+    'non sono un tradit',
+    'non sono tradit',
+    'non sono io',
+    'non ho sabotato',
+    'ho contribuito',
+    'credetemi',
+    'credimi',
+    'state sbagliando su di me',
+    'stai sbagliando su di me',
+    'giuro che sono leale',
+    'mi state accus',
+    'mi accus',
+    'ce l\'avete con me',
+    'non ho fatto niente',
+  ]);
+  const askingWhySuspectMe = matchesAny(norm, [
+    'perche dubit',
+    'perche sospett',
+    'perche votate me',
+    'perche voti me',
+    'perche ce l\'avete con me',
+    'perche accusate me',
+    'perche mi accus',
+  ]);
+
+  if (selfInnocenceCue && !askingWhySuspectMe) {
+    return {...base, type: 'CLAIM_INNOCENCE'};
+  }
+  if (askingWhySuspectMe) {
+    return {...base, type: 'ASK_TRUST_ME', isDirectQuestion: true};
+  }
+
+  // 2. Ask Why / Follow-up Reason ("Perché?", "Spiegati", "Che prove hai?", "Dai non ci credo, davvero la pensi così?")
   if (
-    matchesAny(norm, [
+    (matchesAny(norm, [
       'perche',
       'spiegati',
       'spiegami',
@@ -194,25 +482,93 @@ export function parsePlayerIntent(
       'su che basi',
       'su quali basi',
       'su quali dati',
+      'su cosa basi',
+      'in base a cosa',
+      'da cosa deduci',
       'dammi un motivo',
       'in che senso',
       'come fai a dirlo',
       'come mai',
       'dimostralo',
       'motiva',
+      'davvero la pensi',
+      'non ci credo',
+      'cosa ha fatto',
+      'che ha fatto',
     ]) &&
-    norm.length < 90
+      norm.length < 105)
   ) {
-    return {...base, type: 'ASK_WHY_REASON', isDirectQuestion: true};
+    // If asking "perché la difendi?" about a recently discussed player, resolve the anaphoric subject!
+    const anaphoraTarget =
+      !mentionedPlayer || (addressedPlayer && mentionedPlayer.id === addressedPlayer.id)
+        ? resolveRecentTopicTarget(state, speakerId, addressedPlayer?.id, ctx)
+        : mentionedPlayer;
+    return {
+      ...base,
+      mentionedPlayer: anaphoraTarget ?? mentionedPlayer,
+      type: 'ASK_WHY_REASON',
+      isDirectQuestion: true,
+    };
   }
 
-  // 3. Explicit Disagreement ("Non sono d'accordo", "Ti sbagli", "Sbagli", "Bugia", "Non è vero")
+  // 2b. Reconsider / Doubt about recent suspect ("E se invece fosse innocente?", "E se non fosse lui?")
+  if (
+    matchesAny(norm, [
+      'e se invece fosse innocente',
+      'se fosse innocente',
+      'se fosse leale',
+      'e se fosse leale',
+      'magari e innocente',
+      'magari e leale',
+      'e se non fosse lui',
+      'e se non fosse lei',
+      'e se stessimo sbagliando su di lui',
+      'e se stessimo sbagliando su di lei',
+    ])
+  ) {
+    const recentTarget = mentionedPlayer ?? resolveRecentTopicTarget(state, speakerId, addressedPlayer?.id, ctx);
+    if (recentTarget) {
+      return {...base, mentionedPlayer: recentTarget, type: 'RECONSIDER_TARGET', isDirectQuestion: true};
+    }
+  }
+
+  // 2c. Anaphoric pronoun accusation ("Allora votiamolo stasera!", "Votiamola!", "Mandiamolo fuori!", "Secondo me è lui")
+  if (
+    !mentionedPlayer &&
+    matchesAny(norm, [
+      'votiamolo',
+      'votiamola',
+      'mandiamolo',
+      'mandiamola',
+      'esiliamolo',
+      'esiliamola',
+      'buttiamolo',
+      'buttiamola',
+      'secondo me e lui',
+      'secondo me e lei',
+      'allora e lui',
+      'allora e lei',
+      'e lui il tradit',
+      'e lei la tradit',
+    ])
+  ) {
+    const recentTarget = resolveRecentTopicTarget(state, speakerId, addressedPlayer?.id, ctx);
+    if (recentTarget) {
+      return {...base, mentionedPlayer: recentTarget, type: 'ACCUSE_MENTIONED'};
+    }
+  }
+
+  // 3. Explicit Disagreement ("Non sono d'accordo", "Ti sbagli", "Bugia", "Non è vero", "Macché", "Ma va")
+  // Note: never match 1st-person plural "sbagliamo" ("se sbagliamo questo voto")!
   if (
     (matchesAny(norm, ["d'accordo", 'accordo']) && isNegatedNear(norm, 'accordo')) ||
     matchesAny(norm, [
       'ti sbagli',
       'vi sbagliate',
-      'sbagli',
+      'stai sbagliando',
+      'state sbagliando',
+      'sbagli di grosso',
+      'hai sbagliato tutto',
       'non e vero',
       'stai dicendo una bugia',
       'bugia',
@@ -220,23 +576,40 @@ export function parsePlayerIntent(
       'non ci sto',
       'non ti credo',
       'non mi convinci',
-      'stai mentendo',
       'falso',
       'assurdo',
       'non ha senso',
-    ])
+      'macche',
+      'ma va',
+      'cavolate',
+      'balle',
+      'ma figurati',
+      'ma quando mai',
+      'non esiste',
+    ]) ||
+    (!isQuestion && norm.includes('stai mentendo'))
   ) {
-    // If accusing a specific named player of lying, route to ACCUSE_MENTIONED
-    if (mentionedPlayer && (!addressedPlayer || mentionedPlayer.id !== addressedPlayer.id)) {
+    if (
+      mentionedPlayer &&
+      (!addressedPlayer || mentionedPlayer.id !== addressedPlayer.id) &&
+      !matchesAny(norm, ['non e tradit', 'e leale', 'innocent', 'lascia stare', 'lasciate stare'])
+    ) {
       return {...base, type: 'ACCUSE_MENTIONED'};
+    }
+    if (
+      mentionedPlayer &&
+      matchesAny(norm, ['non e tradit', 'e leale', 'innocent', 'lascia stare', 'lasciate stare'])
+    ) {
+      return {...base, type: 'DEFEND_MENTIONED'};
     }
     return {...base, type: 'DISAGREE'};
   }
 
-  // 4. Explicit Agreement ("Sono d'accordo", "Hai ragione", "Concordo", "Ci sto", "Esatto", "Ok votiamo lui")
+  // 4. Explicit Agreement ("Sono d'accordo", "Hai ragione", "Concordo", "Ci sto", "Esatto", "Bravo")
+  // Note: never match "ci sta fregando" as "ci sta"!
   if (
     !hasNegation &&
-    matchesAny(norm, [
+    (matchesAny(norm, [
       "sono d'accordo",
       'd accordo',
       'concordo',
@@ -253,20 +626,30 @@ export function parsePlayerIntent(
       'ok facciamolo',
       'va bene',
       'anche secondo me',
-    ]) &&
+      'bravo',
+      'brava',
+      'centrato',
+      'quoto',
+      'verissimo',
+      'proprio cosi',
+    ]) ||
+      /\bci sta(?:\s*(?:$|[.,!?]|come|molto|davvero|tutto|benissimo|anche))/.test(norm)) &&
     !isQuestion
   ) {
-    // If they also named a player to vote ("Ok votiamo Elena"), treat as ACCUSE_MENTIONED if vote/accuse cue exists
-    if (mentionedPlayer && matchesAny(norm, ['vot', 'esili', 'mand', 'fuori', 'tradit', 'sospett'])) {
+    if (
+      mentionedPlayer &&
+      matchesAny(norm, ['vot', 'esili', 'mand', 'fuori', 'tradit', 'sospett', 'andiamo su', 'tutti su', 'puntiamo'])
+    ) {
       return {...base, type: 'ACCUSE_MENTIONED'};
     }
     return {...base, type: 'AGREE'};
   }
 
-  // 5. Uncertainty ("Non so chi votare", "Sono confuso", "Troppi dubbi")
+  // 5. Uncertainty ("Non so chi votare", "Sono confuso", "Troppi dubbi", "Boh")
   if (
     matchesAny(norm, [
       'non so',
+      'non saprei',
       'confus',
       'difficile',
       'non capisco',
@@ -274,97 +657,23 @@ export function parsePlayerIntent(
       'non ci capisco',
       'troppi dubbi',
       'non ho idea',
+      'nessuna idea',
+      'zero idee',
       'buio totale',
       'sono indeciso',
       'sono indecisa',
+      'nel pallone',
       'aiutami',
       'aiutatemi',
       'che casino',
-    ])
+      'brancolo',
+    ]) ||
+    /\b(boh|mah)\b/.test(norm)
   ) {
     return {...base, type: 'UNCERTAINTY'};
   }
 
-  // 6. Claim Innocence ("Io sono leale", "Non sono un traditore", "Credetemi", "Non ho sabotato")
-  if (
-    matchesAny(norm, [
-      'io sono leale',
-      'sono leale',
-      'sono innocente',
-      'sono pulito',
-      'sono pulita',
-      'non sono un tradit',
-      'non sono tradit',
-      'non sono io',
-      'non ho sabotato',
-      'ho contribuito',
-      'credetemi',
-      'credimi',
-      'state sbagliando su di me',
-      'stai sbagliando su di me',
-      'giuro che sono leale',
-    ]) &&
-    !isQuestion
-  ) {
-    return {...base, type: 'CLAIM_INNOCENCE'};
-  }
-
-  // 7. Ask Opinion about a SPECIFIC Player ("Cosa pensi di X?", "Ti fidi di X?", "X ti sembra traditore?", "E X?")
-  if (
-    mentionedPlayer &&
-    (isQuestion ||
-      matchesAny(norm, [
-        'cosa pensi di',
-        'che ne pensi di',
-        'cosa ne pensi',
-        'che pensi di',
-        'ti fidi di',
-        'ti sembra',
-        'secondo te',
-        'su di lui',
-        'su di lei',
-        'parlami di',
-        'come vedi',
-      ]))
-  ) {
-    // Distinguish "Lorenzo, ti fidi di me?" (ASK_TRUST_ME) vs "Lorenzo, ti fidi di Sofia?" (ASK_OPINION_ON_PLAYER)
-    const askingAboutSelf = matchesAny(norm, ['di me', 'su di me', 'con me']);
-    const askingIfBotIsTraitor = matchesAny(norm, [
-      'sei un tradit',
-      'sei tradit',
-      'sei leale',
-      'sei innocente',
-      'dici la verita',
-      'stai mentend',
-      'sei nella torre',
-    ]);
-
-    if (askingAboutSelf) {
-      return {...base, type: 'ASK_TRUST_ME', isDirectQuestion: true};
-    }
-    if (askingIfBotIsTraitor) {
-      return {...base, type: 'ASK_ROLE_INTERROGATE', isDirectQuestion: true};
-    }
-
-    // If user asks "Lorenzo, chi voti?" -> ASK_TARGET directed to Lorenzo!
-    if (
-      addressedPlayer &&
-      mentionedPlayer.id === addressedPlayer.id &&
-      matchesAny(norm, ['chi vot', 'chi mand', 'chi esili', 'chi sospett', 'chi e', 'chi pensi', 'chi punti', 'chi hai'])
-    ) {
-      return {...base, mentionedPlayer: undefined, type: 'ASK_TARGET', isDirectQuestion: true};
-    }
-
-    // If user specifically asks about a third party ("Cosa pensi di Sofia?", "Ti fidi di Vittorio?")
-    if (!addressedPlayer || mentionedPlayer.id !== addressedPlayer.id || matchesAny(norm, ['pensi di', 'fidi di', 'sembra', 'di lui', 'di lei', 'e '])) {
-      // Wait: if someone writes "Sofia è traditrice?" that's asking opinion on Sofia!
-      if (isQuestion) {
-        return {...base, type: 'ASK_OPINION_ON_PLAYER', isDirectQuestion: true};
-      }
-    }
-  }
-
-  // 8. Ask Role / Interrogate ("Sei un traditore?", "Sei leale?", "Stai mentendo?")
+  // 6. Ask Role / Interrogate ("Sei un traditore?", "Sei leale?", "Stai mentendo?", "Hai sabotato tu?")
   if (
     matchesAny(norm, [
       'sei un tradit',
@@ -374,6 +683,7 @@ export function parsePlayerIntent(
       'sei innocente',
       'stai mentend',
       'dici la verita',
+      'dimmi la verita',
       'sei con noi',
       'giura',
       'sei nella torre',
@@ -384,7 +694,85 @@ export function parsePlayerIntent(
     return {...base, type: 'ASK_ROLE_INTERROGATE', isDirectQuestion: true};
   }
 
-  // 9. Ask Trust in Me ("Ti fidi di me?", "Sospetti di me?", "Mi credi?", "Posso fidarmi?")
+  // 6b. Ask if bot changed their mind / persuasion check BEFORE generic ASK_OPINION ("Hai cambiato idea su X?", "Vieni con me su X?", "Ti ho convinto?")
+  if (
+    matchesAny(norm, [
+      'cambiato idea',
+      'cambi idea',
+      'cambieresti',
+      'ti ho convinto',
+      'vi ho convinto',
+      'sei convinto',
+      'sei convinta',
+      'vieni con me su',
+      'mi segui su',
+      'voti con me',
+      'ti unisci su',
+    ])
+  ) {
+    return {...base, type: 'ASK_CHANGED_MIND', isDirectQuestion: true};
+  }
+
+  // 7. Ask Opinion about a SPECIFIC Player ("Cosa pensi di X?", "Ti fidi di X?", "Che ne dici di X?", "E di X?")
+  if (
+    mentionedPlayer &&
+    (isQuestion ||
+      matchesAny(norm, [
+        'cosa pensi di',
+        'che ne pensi di',
+        'cosa ne pensi',
+        'che pensi di',
+        'che ne dici di',
+        'cosa ne dici di',
+        'che dici di',
+        'che mi dici di',
+        'ti fidi di',
+        'vi fidate di',
+        'possiamo fidarci di',
+        'parlami di',
+        'come vedi',
+        'che mi dite',
+        'che ne dite',
+      ]))
+  ) {
+    const askingAboutSelf = matchesAny(norm, ['di me', 'su di me', 'pensi di me', 'fidi di me']);
+    if (askingAboutSelf) {
+      return {...base, type: 'ASK_TRUST_ME', isDirectQuestion: true};
+    }
+
+    // "Vabbè io vado su Lorenzo, chi viene con me?" -> clear accusation/rallying call on Lorenzo!
+    if (matchesAny(norm, ['vado su', 'punto su', 'voto ', 'votiamo ', 'chi viene con me'])) {
+      return {...base, type: 'ACCUSE_MENTIONED'};
+    }
+
+    // "Lorenzo, chi voti?" -> ASK_TARGET directed to Lorenzo!
+    if (
+      addressedPlayer &&
+      mentionedPlayer.id === addressedPlayer.id &&
+      matchesAny(norm, [
+        'chi vot',
+        'chi mand',
+        'chi esili',
+        'chi sospett',
+        'chi e',
+        'chi pensi',
+        'chi punti',
+        'chi hai',
+      ])
+    ) {
+      return {...base, mentionedPlayer: undefined, type: 'ASK_TARGET', isDirectQuestion: true};
+    }
+
+    if (
+      isQuestion ||
+      !addressedPlayer ||
+      mentionedPlayer.id !== addressedPlayer.id
+    ) {
+      return {...base, type: 'ASK_OPINION_ON_PLAYER', isDirectQuestion: true};
+    }
+  }
+
+  // 8. Ask Trust in Me ("Ti fidi di me?", "Sospetti di me?", "Ma dai, sul serio pensi che sia io?")
   if (
     matchesAny(norm, [
       'ti fidi',
@@ -400,25 +788,34 @@ export function parsePlayerIntent(
       'posso contare',
       'ti posso credere',
       'cosa pensi di me',
+      'pensi che sia io',
+      'credi che sia io',
+      'davvero io',
+      'sul serio io',
     ])
   ) {
     return {...base, type: 'ASK_TRUST_ME', isDirectQuestion: true};
   }
 
-  // 10. Propose Alliance ("Alleiamoci", "Votiamo insieme", "Facciamo un patto", "Copriamoci")
+  // 9. Propose Alliance ("Alleiamoci", "Votiamo insieme", "Facciamo un patto", "Ci copriamo a vicenda")
   if (
     matchesAny(norm, [
       'alleiam',
       'alleanza',
       'votiamo insieme',
+      'votare insieme',
       'patto',
       'uniamoci',
       'coalizione',
       'copriamoci',
+      'ci copriamo',
+      'coprirci le spalle',
       'stiamo insieme',
+      'stiamo uniti',
       'collaboriamo',
       'lavoriamo insieme',
       'facciamo squadra',
+      'facciamo blocco',
       'giochiamo insieme',
       'fronte comune',
     ])
@@ -426,26 +823,75 @@ export function parsePlayerIntent(
     return {...base, type: 'PROPOSE_ALLIANCE'};
   }
 
-  // 11. Discuss Shield ("Ho lo scudo", "Chi ha lo scudo?", "Sono protetto")
+  // 10. Shield: separate CLAIM_SHIELD ("Ho lo scudo" / "Ho io lo scudo") vs ASK_SHIELD ("Qualcuno ha lo scudo?")
   if (matchesAny(norm, ['scudo', 'protetto', 'protetta', 'protezione', 'immune', 'immunita'])) {
-    return {...base, type: 'DISCUSS_SHIELD'};
+    const isClaim =
+      !isQuestion &&
+      matchesAny(norm, [
+        'ho lo scudo',
+        'ho io lo scudo',
+        'lo scudo e mio',
+        'lo scudo ce l\'ho',
+        'lo scudo ce l ho',
+        'ho preso lo scudo',
+        'ce l\'ho io',
+        'ce l ho io',
+        'sono protett',
+        'sono immune',
+        'ho la protezione',
+        'ho vinto lo scudo',
+      ]);
+    return {...base, type: isClaim ? 'CLAIM_SHIELD' : 'ASK_SHIELD'};
   }
 
-  // 12. Discuss Eavesdrop / Whispers ("Ho sentito", "Origliato", "Sussurri", "Corridoi")
-  if (matchesAny(norm, ['origli', 'sussurr', 'bisbigli', 'ho sentito', 'corridoi', 'parlavate', 'complotto', 'in segreto'])) {
-    return {...base, type: 'DISCUSS_EAVESDROP'};
+  // 11. Ask Game Status BEFORE generic mission keywords ("Quanti traditori restano e quanto c'è nel montepremi?")
+  if (
+    matchesAny(norm, [
+      'quanti tradit',
+      'quanti siamo',
+      'quanti rimast',
+      'quanti leali',
+      'a che punto',
+      'chi e uscito',
+      'chi e morto',
+      'chi e stato eliminato',
+    ])
+  ) {
+    return {...base, type: 'ASK_GAME_STATUS', isDirectQuestion: true};
   }
 
-  // 13. Discuss Mission / Sabotage / Mini-game
-  if (matchesAny(norm, ['sabot', 'prova', 'montepremi', 'bottino', 'sfida', 'minigioco', 'tesoro', 'soldi'])) {
-    // If they accuse a specific player of sabotaging ("Lorenzo ha sabotato"), route to ACCUSE_MENTIONED!
+  // 11b. Dead player reference BEFORE generic mission keywords ("Giulia ci ha lasciato un indizio prima di morire")
+  if (deadMentions.length > 0 && !mentionedPlayer) {
+    return {...base, type: 'COMMENT_DEAD_PLAYER'};
+  }
+
+  // 12. Discuss Mission / Sabotage / Mini-game / Dossier clues
+  if (
+    matchesAny(norm, [
+      'missione',
+      'sabot',
+      'prova',
+      'montepremi',
+      'bottino',
+      'sfida',
+      'minigioco',
+      'tesoro',
+      'soldi',
+      'dossier',
+      'indizi',
+      'indizio',
+      'lettera',
+      'evento',
+    ])
+  ) {
     if (mentionedPlayer && matchesAny(norm, ['ha sabot', 'sabotat']) && !isQuestion) {
       return {...base, type: 'ACCUSE_MENTIONED'};
     }
     return {...base, type: 'DISCUSS_MISSION'};
   }
 
-  // 14. Ask Target ("Chi votiamo?", "Chi è il traditore?", "Chi eliminiamo?", "Qual è il piano?")
+  // 13. Ask Target ("Chi votiamo?", "Chi è il traditore?", "Chi è rimasto in silenzio?")
+  const hasWordChi = /\bchi\b/.test(norm);
   const isTargetInquiry =
     matchesAny(norm, [
       'chi vot',
@@ -456,12 +902,24 @@ export function parsePlayerIntent(
       'chi sono i tradit',
       'chi e tradit',
       'chi ti sembra',
+      'chi e rimasto',
+      'chi non parla',
+      'chi sta zitt',
+      'chi ha parlato',
+      'chi parla meno',
+      'chi non ha parlato',
+      'chi e stato zitt',
       'qualche idea',
       'su chi and',
       'chi elimini',
       'chi uccid',
       'chi facciamo fuori',
       'cosa facciamo',
+      'cosa faresti',
+      'che faresti',
+      'chi consigl',
+      'cosa consigl',
+      'chi dovrei',
       'qual e il piano',
       'chi hai in mente',
       'chi hai intenzione',
@@ -473,22 +931,43 @@ export function parsePlayerIntent(
       'fai un nome',
       'chi butti fuori',
     ]) ||
-    (norm.includes('chi') &&
-      matchesAny(norm, ['voti', 'votare', 'voteresti', 'punti', 'puntiamo', 'scegli', 'indichi'])) ||
+    (hasWordChi &&
+      matchesAny(norm, ['voti', 'votare', 'voteresti', 'punti', 'puntiamo', 'scegli', 'indichi', 'silenzio', 'parlato'])) ||
     (isQuestion && matchesAny(norm, ['tu chi', 'voi chi', 'un nome']));
 
   if (isTargetInquiry) {
     return {...base, type: 'ASK_TARGET', isDirectQuestion: true};
   }
 
-  // 15. Mentioned Player with Accusation or Defense (with negation awareness!)
+  // 14. Mentioned Living Player with Accusation or Defense (negation-aware!)
   if (mentionedPlayer) {
-    const mentionsTrust = matchesAny(norm, ['mi fido', 'fidarsi', 'innocent', 'leale', 'pulit', 'buon', 'difend', 'salviamo', 'lasciate stare']);
+    const mentionsTrust = matchesAny(norm, [
+      'mi fido',
+      'fidarsi',
+      'innocent',
+      'leale',
+      'pulit',
+      'buon',
+      'difend',
+      'salvo',
+      'salviamo',
+      'sincer',
+      'onest',
+      'lascia stare',
+      'lasciate stare',
+      'lascio stare',
+      'lasciamolo stare',
+      'lasciamola stare',
+      'non toccate',
+      'mi convince',
+    ]);
     const trustIsNegated =
       isNegatedNear(norm, 'fido') ||
       isNegatedNear(norm, 'innocent') ||
       isNegatedNear(norm, 'leale') ||
-      isNegatedNear(norm, 'pulit');
+      isNegatedNear(norm, 'pulit') ||
+      isNegatedNear(norm, 'sincer') ||
+      isNegatedNear(norm, 'convince');
 
     const mentionsVoteOrAccuse = matchesAny(norm, [
       'tradit',
@@ -503,23 +982,52 @@ export function parsePlayerIntent(
       'colpevol',
       'falso',
       'falsa',
+      'falsissim',
       'stran',
       'ambigu',
       'nascond',
       'silenzios',
+      'stai zitt',
+      'sta zitt',
+      'stai mut',
+      'parli poco',
+      'parla poco',
+      'non dici nulla',
+      'non parla',
+      'non dice',
       'sabot',
       'bersaglio',
       'contro',
+      'andiamo su',
+      'vado su',
+      'andiamo tutti su',
+      'tutti su',
+      'puntiamo',
+      'punto su',
+      'manipol',
+      'ingann',
+      'depist',
+      'recit',
+      'finge',
+      'puzza',
+      'colpa di',
+      'non mi convince',
+      'non convince',
       'secondo me',
+      'per me e',
+      'per me sono',
+      'mi sa che e',
+      'sicuro e',
       'credo sia',
       'penso sia',
-    ]);
+    ]) || /\bsus\b/.test(norm);
     const accuseIsNegated =
       isNegatedNear(norm, 'vot') ||
       isNegatedNear(norm, 'tradit') ||
       isNegatedNear(norm, 'esili') ||
       isNegatedNear(norm, 'colpevol') ||
-      norm.includes('non e ');
+      norm.includes('non e ') ||
+      norm.includes('non puo essere');
 
     if ((mentionsTrust && !trustIsNegated) || (mentionsVoteOrAccuse && accuseIsNegated)) {
       return {...base, type: 'DEFEND_MENTIONED'};
@@ -527,16 +1035,43 @@ export function parsePlayerIntent(
     if ((mentionsVoteOrAccuse && !accuseIsNegated) || (mentionsTrust && trustIsNegated)) {
       return {...base, type: 'ACCUSE_MENTIONED'};
     }
-    // Just naming a player with a question mark ("E Vittorio?" / "Sofia?")
     if (isQuestion) {
       return {...base, type: 'ASK_OPINION_ON_PLAYER'};
     }
   }
 
-  // 16. Greeting ("Ciao", "Ehi", "Salve", "Buonasera")
+  // 15. Mentioned Dead Player ("Peccato per Elena", "Meno male che Matteo era traditore")
+  if (deadMentions.length > 0) {
+    return {...base, type: 'COMMENT_DEAD_PLAYER'};
+  }
+
+  // 15b. Tension / Paranoia / Emotional Venting ("No vabbè ci stanno fregando", "Se sbagliamo questo voto siamo nei guai", "Che ansia")
   if (
-    /^(ciao|ehi|hey|salve|buongiorno|buonasera|eccomi|pronti)\b/.test(norm) &&
-    norm.length < 40
+    matchesAny(norm, [
+      'ci stanno fregando',
+      'ci sta fregando',
+      'se sbagliamo questo voto',
+      'siamo nei guai',
+      'che ansia',
+      'mamma mia',
+      'no vabbe',
+      'vabbe raga',
+      'raga svegliamoci',
+      'ragazzi svegliamoci',
+      'colpo di scena',
+      'siete tutti sospetti',
+      'non mi fido di nessuno',
+      'stiamo sbagliando tutto',
+      'e finita se sbagliamo',
+    ])
+  ) {
+    return {...base, type: 'TENSION_REACTION'};
+  }
+
+  // 16. Greeting ("Ciao", "Ehi", "Salve", "We raga", "Buonasera, pronti per la tavola rotonda?")
+  if (
+    /^(ciao|ehi|hey|we|ue|salve|buongiorno|buonasera|buondi|bella|hola|eccomi|pronti)\b/.test(norm) &&
+    norm.length < 65
   ) {
     return {...base, type: 'GREETING'};
   }
@@ -551,17 +1086,22 @@ export function parsePlayerIntent(
 function findRecentBotContext(
   state: RoomGameState,
   channel: 'PUBLIC' | 'TRAITORS' | 'WHISPER',
-  partnerBotId?: string
+  partnerBotId?: string,
+  speakerId?: string
 ): {bot?: Player; target?: Player; lastIntent?: TacticalIntent} {
   if (channel === 'WHISPER' && partnerBotId) {
     const bot = state.players.find((p) => p.id === partnerBotId && p.alive);
     const recentBotWhispers = state.whispers
-      .filter((w) => w.senderId === partnerBotId)
+      .filter(
+        (w) =>
+          w.senderId === partnerBotId &&
+          (!speakerId || w.receiverId === speakerId)
+      )
       .slice(-3)
       .reverse();
     for (const w of recentBotWhispers) {
       const mentioned = extractMentionedPlayers(normalizeItalian(w.text), state).find(
-        (p) => p.id !== partnerBotId
+        (p) => p.id !== partnerBotId && p.id !== speakerId
       );
       if (mentioned) return {bot, target: mentioned};
     }
@@ -628,9 +1168,12 @@ export function generateContextualBotWhisper(
   const myTrustInSender = db.trust[bot.id]?.[sender.id] ?? 0;
   const mySuspOfSender = db.suspicion[bot.id]?.[sender.id] ?? 25;
 
-  const intent = parsePlayerIntent(incomingText, state, sender.id);
+  const intent = parsePlayerIntent(incomingText, state, sender.id, {
+    channel: 'WHISPER',
+    partnerBotId: bot.id,
+  });
   const topSuspect = pickTopSuspectForBot(bot, state, [sender.id]);
-  const recentCtx = findRecentBotContext(state, 'WHISPER', bot.id);
+  const recentCtx = findRecentBotContext(state, 'WHISPER', bot.id, sender.id);
 
   // Private hallway contact nudges relationship slightly
   adjustPair(db, bot.id, sender.id, 6, -4);
@@ -642,7 +1185,7 @@ export function generateContextualBotWhisper(
         ? intent.mentionedPlayer
         : pickTopSuspectForBot(bot, state, [sender.id]);
 
-    if (intent.type === 'DISCUSS_SHIELD') {
+    if (intent.type === 'CLAIM_SHIELD' || intent.type === 'ASK_SHIELD') {
       return composeNpcUtterance({
         state,
         bot,
@@ -699,19 +1242,41 @@ export function generateContextualBotWhisper(
     });
   }
 
-  // 2. Ask Why / Follow-up Reason ("Perché?")
+  // 2. Ask Why / Follow-up Reason ("Perché?", "Perché lo sospetti?", "Perché la difendi?")
   if (intent.type === 'ASK_WHY_REASON') {
     const subject = intent.mentionedPlayer ?? recentCtx.target ?? topSuspect;
+    if (subject && subject.id === sender.id) {
+      return composeNpcUtterance({
+        state,
+        bot,
+        speakerName: sender.name,
+        scenario: 'EXPLAIN_WHY_SUSPECT_SPEAKER',
+        target: sender,
+        evidencePolarity: 'SPEAKER_SUSPICIOUS',
+        closingTone: 'WHISPER_SECRET',
+        isWhisper: true,
+      });
+    }
+    const asksWhySuspect = /\b(sospett|accus|vot|punti|contro|colpevol|tradit|ce l.?hai)\b/.test(
+      intent.normalized
+    );
+    const asksWhyDefend = /\b(difend|fid|salvi|protegg|innocent|leale)\b/.test(intent.normalized);
     const susp = subject ? db.suspicion[bot.id]?.[subject.id] ?? 30 : 30;
-    const scenario: NpcDialogueScenario =
-      susp >= 35 ? 'EXPLAIN_WHY_SUSPECT' : 'EXPLAIN_WHY_TRUST';
+    const trust = subject ? db.trust[bot.id]?.[subject.id] ?? 0 : 0;
+    const isTop = Boolean(subject && topSuspect?.id === subject.id);
+    const isSuspicious = asksWhySuspect
+      ? true
+      : asksWhyDefend
+        ? false
+        : isTop || susp >= 30 || trust < 15;
+    const scenario: NpcDialogueScenario = isSuspicious ? 'EXPLAIN_WHY_SUSPECT' : 'EXPLAIN_WHY_TRUST';
     return composeNpcUtterance({
       state,
       bot,
       speakerName: sender.name,
       scenario,
       target: subject,
-      evidencePolarity: susp >= 35 ? 'SUSPICIOUS' : 'TRUSTWORTHY',
+      evidencePolarity: isSuspicious ? 'SUSPICIOUS' : 'TRUSTWORTHY',
       closingTone: 'WHISPER_SECRET',
       isWhisper: true,
     });
@@ -733,7 +1298,14 @@ export function generateContextualBotWhisper(
     }
     const susp = db.suspicion[bot.id]?.[target.id] ?? 25;
     const trust = db.trust[bot.id]?.[target.id] ?? 0;
-    // Traitor deflects from fellow traitor unless heat is huge
+    const accusedThisRound = db.statements.some(
+      (s) => s.round === state.round && s.speakerId === bot.id && s.targetId === target.id && s.intent === 'ACCUSE'
+    );
+    const defendedThisRound = db.statements.some(
+      (s) => s.round === state.round && s.speakerId === bot.id && s.targetId === target.id && s.intent === 'DEFEND'
+    );
+    const isMyTopSuspect = topSuspect?.id === target.id;
+
     if (bot.role === 'TRAITOR' && target.role === 'TRAITOR' && susp < 60) {
       return composeNpcUtterance({
         state,
@@ -747,14 +1319,23 @@ export function generateContextualBotWhisper(
       });
     }
     const scenario: NpcDialogueScenario =
-      susp >= 42 ? 'OPINION_SUSPICIOUS' : trust >= 18 ? 'OPINION_TRUSTED' : 'OPINION_MIXED';
+      accusedThisRound || isMyTopSuspect || susp >= 40
+        ? 'OPINION_SUSPICIOUS'
+        : defendedThisRound || trust >= 18
+          ? 'OPINION_TRUSTED'
+          : 'OPINION_MIXED';
     return composeNpcUtterance({
       state,
       bot,
       speakerName: sender.name,
       scenario,
       target,
-      evidencePolarity: susp >= 42 ? 'SUSPICIOUS' : trust >= 18 ? 'TRUSTWORTHY' : 'NEUTRAL',
+      evidencePolarity:
+        scenario === 'OPINION_SUSPICIOUS'
+          ? 'SUSPICIOUS'
+          : scenario === 'OPINION_TRUSTED'
+            ? 'TRUSTWORTHY'
+            : 'NEUTRAL',
       closingTone: 'WHISPER_SECRET',
       isWhisper: true,
     });
@@ -791,7 +1372,11 @@ export function generateContextualBotWhisper(
   if (intent.type === 'ASK_TRUST_ME') {
     const scenario: NpcDialogueScenario =
       bot.role === 'TRAITOR'
-        ? 'TRAITOR_LIE_LOYAL'
+        ? mySuspOfSender >= 55
+          ? 'TRUST_NO'
+          : myTrustInSender >= 6
+            ? 'TRUST_YES'
+            : 'TRUST_CAUTIOUS'
         : myTrustInSender >= 16
           ? 'TRUST_YES'
           : mySuspOfSender >= 48
@@ -952,13 +1537,50 @@ export function generateContextualBotWhisper(
     });
   }
 
-  // 11. Shield Discussion
-  if (intent.type === 'DISCUSS_SHIELD') {
+  // 11. Shield Claim vs Shield Query
+  if (intent.type === 'CLAIM_SHIELD') {
     return composeNpcUtterance({
       state,
       bot,
       speakerName: sender.name,
       scenario: bot.role === 'TRAITOR' ? 'SHIELD_REACTION_TRAITOR' : 'SHIELD_REACTION_FRIENDLY',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'ASK_SHIELD') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'ASK_SHIELD_INFO',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'ASK_GAME_STATUS') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'GAME_STATUS_SUMMARY',
+      target: topSuspect,
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'COMMENT_DEAD_PLAYER' && intent.mentionedDeadPlayer) {
+    const fallen = intent.mentionedDeadPlayer;
+    const wasTraitor = fallen.roleRevealedPublicly && fallen.role === 'TRAITOR';
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: wasTraitor ? 'COMMENT_DEAD_TRAITOR' : 'COMMENT_DEAD_FAITHFUL',
+      target: fallen,
       evidencePolarity: 'NEUTRAL',
       closingTone: 'WHISPER_SECRET',
       isWhisper: true,
@@ -1036,7 +1658,119 @@ export function generateContextualBotWhisper(
     });
   }
 
-  // 16. Greeting
+  // 16. Unclear / Rules / Fire of Truth / Social Polite / Pair Accusation / Greeting
+  if (intent.type === 'CLARIFY_UNCLEAR') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'CLARIFY_UNCLEAR',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+      skipOpener: true,
+    });
+  }
+  if (intent.type === 'ASK_RULES') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'ASK_RULES_EXPLAIN',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+      skipOpener: true,
+    });
+  }
+  if (intent.type === 'DISCUSS_FIRE_OF_TRUTH') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'FIRE_OF_TRUTH_STANCE',
+      target: topSuspect,
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'SOCIAL_POLITE') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'SOCIAL_THANKS_OR_APOLOGY',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+      skipOpener: true,
+    });
+  }
+  if (intent.type === 'ACCUSE_PAIR' && intent.mentionedPlayer && intent.secondaryPlayer) {
+    const a = intent.mentionedPlayer;
+    const b = intent.secondaryPlayer;
+    if (a.id === bot.id || b.id === bot.id) {
+      return composeNpcUtterance({
+        state,
+        bot,
+        speakerName: sender.name,
+        scenario: 'COUNTER_ACCUSED_SELF',
+        evidencePolarity: 'NEUTRAL',
+        closingTone: 'CONFRONT',
+        isWhisper: true,
+      });
+    }
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'ACCUSE_PAIR_COMPLICI',
+      target: a,
+      otherTarget: b,
+      evidencePolarity: 'SUSPICIOUS',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'TENSION_REACTION') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'TENSION_REACTION',
+      target: topSuspect,
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'FEAR_NIGHT') {
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'FEAR_REASSURE',
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+  if (intent.type === 'RECONSIDER_TARGET') {
+    const subject = intent.mentionedPlayer && intent.mentionedPlayer.id !== bot.id
+      ? intent.mentionedPlayer
+      : topSuspect;
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'RECONSIDER_TARGET',
+      target: subject,
+      evidencePolarity: 'NEUTRAL',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
   if (intent.type === 'GREETING') {
     return composeNpcUtterance({
       state,
@@ -1065,8 +1799,8 @@ export function generateContextualBotWhisper(
 
 /**
  * Handles free-text messages in the public Round Table channel.
- * Understands 18 Italian conversational intents, tracks short-term topic memory,
- * updates the relational database, and generates rich, non-repeating replies from 1-2 relevant bots.
+ * Understands 26 Italian conversational intents, tracks short-term topic memory,
+ * rotates active bot voices naturally, updates the relational database, and prevents hallucinations.
  */
 export function generateContextualBotChatReplies(
   state: RoomGameState,
@@ -1079,12 +1813,20 @@ export function generateContextualBotChatReplies(
   const aliveBots = state.players.filter((p) => p.alive && p.isBot && p.id !== speakerId);
   if (aliveBots.length === 0) return [];
 
-  const intent = parsePlayerIntent(text, state, speakerId);
-  const recentCtx = findRecentBotContext(state, 'PUBLIC');
+  const intent = parsePlayerIntent(text, state, speakerId, {channel: 'PUBLIC'});
+  const recentCtx = findRecentBotContext(state, 'PUBLIC', undefined, speakerId);
   const replies: Array<{botId: string; text: string; intent?: TacticalIntent; targetId?: string}> = [];
   const chosenBotIds = new Set<string>();
 
+  // Track recent public bot speakers so one outspoken bot doesn't monopolize every single reply!
+  const recentPublicBotIds = state.chat
+    .filter((m) => m.channel === 'PUBLIC' && m.senderId && m.senderId !== speakerId)
+    .slice(-3)
+    .map((m) => m.senderId as string);
+  const lastBotSpeakerId = recentPublicBotIds[recentPublicBotIds.length - 1];
+
   const pickBot = (predicate: (b: Player) => boolean): Player | undefined =>
+    aliveBots.find((b) => !chosenBotIds.has(b.id) && b.id !== lastBotSpeakerId && predicate(b)) ??
     aliveBots.find((b) => !chosenBotIds.has(b.id) && predicate(b));
 
   const pickOutspokenBot = (): Player | undefined => {
@@ -1093,7 +1835,14 @@ export function generateContextualBotChatReplies(
       .sort((a, b) => {
         const ta = ARCHETYPES[a.archetype ?? 'ANALYST'];
         const tb = ARCHETYPES[b.archetype ?? 'ANALYST'];
-        return tb.aggressiveness + tb.analytical * 0.5 - (ta.aggressiveness + ta.analytical * 0.5);
+        const recentPenaltyA = recentPublicBotIds.filter((id) => id === a.id).length * 45 + (a.id === lastBotSpeakerId ? 60 : 0);
+        const recentPenaltyB = recentPublicBotIds.filter((id) => id === b.id).length * 45 + (b.id === lastBotSpeakerId ? 60 : 0);
+        const rotBiasA = ((state.seed + state.chat.length * 7 + a.name.charCodeAt(0)) % 23);
+        const rotBiasB = ((state.seed + state.chat.length * 7 + b.name.charCodeAt(0)) % 23);
+        return (
+          tb.aggressiveness + tb.analytical * 0.4 + rotBiasB - recentPenaltyB -
+          (ta.aggressiveness + ta.analytical * 0.4 + rotBiasA - recentPenaltyA)
+        );
       });
     return pool[0];
   };
@@ -1168,20 +1917,41 @@ export function generateContextualBotChatReplies(
         intent.mentionedPlayer && intent.mentionedPlayer.id !== responder.id
           ? intent.mentionedPlayer
           : recentCtx.target ?? pickTopSuspectForBot(responder, state, [speakerId]);
-      const isSuspicious = recentCtx.lastIntent !== 'DEFEND';
-      replies.push({
-        botId: responder.id,
-        text: composeNpcUtterance({
-          state,
-          bot: responder,
-          speakerName,
-          scenario: isSuspicious ? 'EXPLAIN_WHY_SUSPECT' : 'EXPLAIN_WHY_TRUST',
-          target: subject,
-          evidencePolarity: isSuspicious ? 'SUSPICIOUS' : 'TRUSTWORTHY',
-          closingTone: isSuspicious ? 'PUSH_VOTE' : 'DEFEND_CALM',
-        }),
-        targetId: subject?.id,
-      });
+
+      if (subject && subject.id === speakerId) {
+        const botSuspOnSpeaker = db.suspicion[responder.id]?.[speakerId] ?? 25;
+        const botTrustOnSpeaker = db.trust[responder.id]?.[speakerId] ?? 0;
+        const actuallyTrustsSpeaker =
+          recentCtx.lastIntent === 'DEFEND' || (botTrustOnSpeaker >= 10 && botSuspOnSpeaker < 45);
+        replies.push({
+          botId: responder.id,
+          text: composeNpcUtterance({
+            state,
+            bot: responder,
+            speakerName,
+            scenario: actuallyTrustsSpeaker ? 'TRUST_YES' : 'EXPLAIN_WHY_SUSPECT_SPEAKER',
+            target: speaker,
+            evidencePolarity: actuallyTrustsSpeaker ? 'NEUTRAL' : 'SPEAKER_SUSPICIOUS',
+            closingTone: actuallyTrustsSpeaker ? 'ALLY_BOND' : 'CONFRONT',
+          }),
+          targetId: speakerId,
+        });
+      } else {
+        const isSuspicious = recentCtx.lastIntent !== 'DEFEND';
+        replies.push({
+          botId: responder.id,
+          text: composeNpcUtterance({
+            state,
+            bot: responder,
+            speakerName,
+            scenario: isSuspicious ? 'EXPLAIN_WHY_SUSPECT' : 'EXPLAIN_WHY_TRUST',
+            target: subject,
+            evidencePolarity: isSuspicious ? 'SUSPICIOUS' : 'TRUSTWORTHY',
+            closingTone: isSuspicious ? 'PUSH_VOTE' : 'DEFEND_CALM',
+          }),
+          targetId: subject?.id,
+        });
+      }
     }
     return replies;
   }
@@ -1201,6 +1971,22 @@ export function generateContextualBotChatReplies(
       chosenBotIds.add(responder.id);
       const susp = db.suspicion[responder.id]?.[subject.id] ?? 25;
       const trust = db.trust[responder.id]?.[subject.id] ?? 0;
+      const accusedThisRound = db.statements.some(
+        (s) =>
+          s.round === state.round &&
+          s.speakerId === responder.id &&
+          s.targetId === subject.id &&
+          s.intent === 'ACCUSE'
+      );
+      const defendedThisRound = db.statements.some(
+        (s) =>
+          s.round === state.round &&
+          s.speakerId === responder.id &&
+          s.targetId === subject.id &&
+          s.intent === 'DEFEND'
+      );
+      const myTopSuspect = pickTopSuspectForBot(responder, state, [speakerId]);
+      const isMyTopSuspect = myTopSuspect?.id === subject.id;
 
       let scenario: NpcDialogueScenario;
       let polarity: 'SUSPICIOUS' | 'TRUSTWORTHY' | 'NEUTRAL';
@@ -1212,12 +1998,12 @@ export function generateContextualBotChatReplies(
         polarity = 'TRUSTWORTHY';
         closing = 'DEFEND_CALM';
         outIntent = 'DEFEND';
-      } else if (susp >= 40) {
+      } else if (accusedThisRound || isMyTopSuspect || susp >= 40) {
         scenario = 'OPINION_SUSPICIOUS';
         polarity = 'SUSPICIOUS';
         closing = 'PUSH_VOTE';
         outIntent = 'ACCUSE';
-      } else if (trust >= 16) {
+      } else if (defendedThisRound || trust >= 16) {
         scenario = 'OPINION_TRUSTED';
         polarity = 'TRUSTWORTHY';
         closing = 'DEFEND_CALM';
@@ -1337,6 +2123,7 @@ export function generateContextualBotChatReplies(
           scenario: 'THANK_DEFENDED_SELF',
           evidencePolarity: 'NEUTRAL',
           closingTone: 'ALLY_BOND',
+          skipOpener: true,
         }),
         intent: 'DEFEND',
         targetId: speakerId,
@@ -1398,7 +2185,11 @@ export function generateContextualBotChatReplies(
       const susp = db.suspicion[responder.id]?.[speakerId] ?? 25;
       const scenario: NpcDialogueScenario =
         responder.role === 'TRAITOR'
-          ? 'TRAITOR_LIE_LOYAL'
+          ? susp >= 55
+            ? 'TRUST_NO'
+            : trust >= 6
+              ? 'TRUST_YES'
+              : 'TRUST_CAUTIOUS'
           : trust >= 16
             ? 'TRUST_YES'
             : susp >= 46
@@ -1461,9 +2252,9 @@ export function generateContextualBotChatReplies(
             state,
             bot: leadBot,
             speakerName,
-            scenario: 'TRUST_NO',
+            scenario: 'EXPLAIN_WHY_SUSPECT_SPEAKER',
             target: speaker,
-            evidencePolarity: 'SUSPICIOUS',
+            evidencePolarity: 'SPEAKER_SUSPICIOUS',
             closingTone: 'CONFRONT',
           }),
           intent: 'ACCUSE',
@@ -1471,14 +2262,29 @@ export function generateContextualBotChatReplies(
         });
       } else {
         const suspect = pickTopSuspectForBot(leadBot, state, [speakerId]);
+        const priorAccusedStmt = suspect
+          ? [...db.statements]
+              .reverse()
+              .find(
+                (s) =>
+                  s.speakerId === leadBot.id &&
+                  s.intent === 'ACCUSE' &&
+                  s.targetId &&
+                  s.targetId !== suspect.id
+              )
+          : undefined;
+        const priorTarget = priorAccusedStmt
+          ? state.players.find((pl) => pl.id === priorAccusedStmt.targetId && pl.alive)
+          : undefined;
         replies.push({
           botId: leadBot.id,
           text: composeNpcUtterance({
             state,
             bot: leadBot,
             speakerName,
-            scenario: 'ACCUSE_TARGET',
+            scenario: priorTarget ? 'CHANGED_MIND' : 'ACCUSE_TARGET',
             target: suspect,
+            otherTarget: priorTarget,
             evidencePolarity: 'SUSPICIOUS',
             closingTone: 'PUSH_VOTE',
           }),
@@ -1507,6 +2313,76 @@ export function generateContextualBotChatReplies(
             targetId: (agrees ? suspect : secondSuspect)?.id,
           });
         }
+      }
+    }
+    return replies;
+  }
+
+  // ------------------------------------------------------------------
+  // CASE 9b: Ask Changed Mind / Persuasion ("Hai cambiato idea?", "Vieni con me su X?")
+  // ------------------------------------------------------------------
+  if (intent.type === 'ASK_CHANGED_MIND') {
+    const responder = addressedBot ?? recentCtx.bot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const traits = ARCHETYPES[responder.archetype ?? 'ANALYST'];
+      const target =
+        intent.mentionedPlayer && intent.mentionedPlayer.id !== responder.id
+          ? intent.mentionedPlayer
+          : recentCtx.target && recentCtx.target.id !== responder.id
+            ? recentCtx.target
+            : pickTopSuspectForBot(responder, state, [speakerId]);
+      const trustInSpeaker = db.trust[responder.id]?.[speakerId] ?? 0;
+      const targetSusp = target ? db.suspicion[responder.id]?.[target.id] ?? 30 : 30;
+      const targetIsTraitorBuddy =
+        responder.role === 'TRAITOR' && target?.role === 'TRAITOR';
+
+      // Persuasion threshold varies cleanly by archetype!
+      // FOLLOWER & high-trust allies flip easily; ANALYST needs high suspicion; PROTECTOR won't flip on trusted friends.
+      const persuasionPower =
+        trustInSpeaker * 0.6 +
+        (100 - traits.analytical) * 0.25 +
+        (responder.archetype === 'FOLLOWER' ? 22 : 0) +
+        (responder.archetype === 'PROTECTOR' && targetSusp < 35 ? -20 : 0);
+      const flipsMind =
+        Boolean(target) && !targetIsTraitorBuddy && targetSusp + persuasionPower >= 52;
+
+      if (flipsMind && target) {
+        // Actually update relational DB so their vote really shifts!
+        adjustPair(db, responder.id, target.id, -10, 18);
+        adjustPair(db, responder.id, speakerId, 8, -4);
+        const prior = pickTopSuspectForBot(responder, state, [speakerId, target.id]);
+        replies.push({
+          botId: responder.id,
+          text: composeNpcUtterance({
+            state,
+            bot: responder,
+            speakerName,
+            scenario: prior && prior.id !== target.id ? 'CHANGED_MIND' : 'AGREE_WITH_PLAYER',
+            target,
+            otherTarget: prior,
+            evidencePolarity: 'SUSPICIOUS',
+            closingTone: 'PUSH_VOTE',
+          }),
+          intent: 'ACCUSE',
+          targetId: target.id,
+        });
+      } else {
+        const ownPick = pickTopSuspectForBot(responder, state, [speakerId]);
+        replies.push({
+          botId: responder.id,
+          text: composeNpcUtterance({
+            state,
+            bot: responder,
+            speakerName,
+            scenario: 'DISAGREE_WITH_PLAYER',
+            target: target ?? ownPick,
+            evidencePolarity: target ? 'TRUSTWORTHY' : 'NEUTRAL',
+            closingTone: 'DEFEND_CALM',
+          }),
+          intent: target ? 'DEFEND' : undefined,
+          targetId: target?.id,
+        });
       }
     }
     return replies;
@@ -1543,9 +2419,9 @@ export function generateContextualBotChatReplies(
   }
 
   // ------------------------------------------------------------------
-  // CASE 11: Shield Discussion
+  // CASE 11: Shield Claim vs Shield Query + Game Status + Dead Player
   // ------------------------------------------------------------------
-  if (intent.type === 'DISCUSS_SHIELD') {
+  if (intent.type === 'CLAIM_SHIELD') {
     const responder = addressedBot ?? pickOutspokenBot();
     if (responder) {
       chosenBotIds.add(responder.id);
@@ -1556,6 +2432,71 @@ export function generateContextualBotChatReplies(
           bot: responder,
           speakerName,
           scenario: responder.role === 'TRAITOR' ? 'SHIELD_REACTION_TRAITOR' : 'SHIELD_REACTION_FRIENDLY',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'ASK_SHIELD') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'ASK_SHIELD_INFO',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'ASK_GAME_STATUS') {
+    const responder =
+      addressedBot ??
+      pickBot((b) => ARCHETYPES[b.archetype ?? 'ANALYST'].analytical >= 70) ??
+      pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const suspect = pickTopSuspectForBot(responder, state, [speakerId]);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'GAME_STATUS_SUMMARY',
+          target: suspect,
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'COMMENT_DEAD_PLAYER' && intent.mentionedDeadPlayer) {
+    const fallen = intent.mentionedDeadPlayer;
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const wasTraitor = fallen.roleRevealedPublicly && fallen.role === 'TRAITOR';
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: wasTraitor ? 'COMMENT_DEAD_TRAITOR' : 'COMMENT_DEAD_FAITHFUL',
+          target: fallen,
           evidencePolarity: 'NEUTRAL',
           closingTone: 'ASK_PLAYER',
         }),
@@ -1694,8 +2635,201 @@ export function generateContextualBotChatReplies(
   }
 
   // ------------------------------------------------------------------
-  // CASE 16: Greeting
+  // CASE 16: Unclear / Rules / Fire of Truth / Social Polite / Pair Accusation / Greeting
   // ------------------------------------------------------------------
+  if (intent.type === 'CLARIFY_UNCLEAR') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'CLARIFY_UNCLEAR',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+          skipOpener: true,
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'ASK_RULES') {
+    const responder =
+      addressedBot ??
+      pickBot((b) => b.archetype === 'ANALYST' || b.archetype === 'PROTECTOR') ??
+      pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'ASK_RULES_EXPLAIN',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+          skipOpener: true,
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'DISCUSS_FIRE_OF_TRUTH') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const suspect = pickTopSuspectForBot(responder, state, [speakerId]);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'FIRE_OF_TRUTH_STANCE',
+          target: suspect,
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+        targetId: suspect?.id,
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'SOCIAL_POLITE') {
+    const responder = addressedBot ?? recentCtx.bot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'SOCIAL_THANKS_OR_APOLOGY',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+          skipOpener: true,
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'ACCUSE_PAIR' && intent.mentionedPlayer && intent.secondaryPlayer) {
+    const a = intent.mentionedPlayer;
+    const b = intent.secondaryPlayer;
+    // One of the accused bots reacts defensively, and a third-party bot evaluates the pair!
+    const accusedBot = a.isBot && a.alive ? a : b.isBot && b.alive ? b : undefined;
+    if (accusedBot) {
+      chosenBotIds.add(accusedBot.id);
+      adjustPair(db, accusedBot.id, speakerId, -18, 22);
+      replies.push({
+        botId: accusedBot.id,
+        text: composeNpcUtterance({
+          state,
+          bot: accusedBot,
+          speakerName,
+          scenario: 'COUNTER_ACCUSED_SELF',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'CONFRONT',
+        }),
+      });
+    }
+    const thirdParty =
+      pickBot((bot) => bot.id !== a.id && bot.id !== b.id && ARCHETYPES[bot.archetype ?? 'ANALYST'].analytical >= 60) ??
+      pickBot((bot) => bot.id !== a.id && bot.id !== b.id);
+    if (thirdParty) {
+      chosenBotIds.add(thirdParty.id);
+      adjustPair(db, thirdParty.id, a.id, -8, 10);
+      adjustPair(db, thirdParty.id, b.id, -8, 10);
+      replies.push({
+        botId: thirdParty.id,
+        text: composeNpcUtterance({
+          state,
+          bot: thirdParty,
+          speakerName,
+          scenario: 'ACCUSE_PAIR_COMPLICI',
+          target: a,
+          otherTarget: b,
+          evidencePolarity: 'SUSPICIOUS',
+          closingTone: 'PUSH_VOTE',
+        }),
+        intent: 'ACCUSE',
+        targetId: a.id,
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'TENSION_REACTION') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'TENSION_REACTION',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'FEAR_NIGHT') {
+    const responder = addressedBot ?? pickBot((b) => b.archetype === 'PROTECTOR' || b.archetype === 'OBSERVER') ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'FEAR_REASSURE',
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'DEFEND_CALM',
+        }),
+      });
+    }
+    return replies;
+  }
+
+  if (intent.type === 'RECONSIDER_TARGET') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const subject =
+        intent.mentionedPlayer && intent.mentionedPlayer.id !== responder.id
+          ? intent.mentionedPlayer
+          : pickTopSuspectForBot(responder, state, [speakerId]);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'RECONSIDER_TARGET',
+          target: subject,
+          evidencePolarity: 'NEUTRAL',
+          closingTone: 'ASK_PLAYER',
+        }),
+      });
+    }
+    return replies;
+  }
+
   if (intent.type === 'GREETING') {
     const responder = addressedBot ?? pickOutspokenBot();
     if (responder) {
@@ -1757,7 +2891,8 @@ export function generateContextualTraitorChatReplies(
 
   const speaker = state.players.find((p) => p.id === speakerId);
   const speakerName = speaker?.name ?? 'Compagno';
-  const intent = parsePlayerIntent(text, state, speakerId);
+  const intent = parsePlayerIntent(text, state, speakerId, {channel: 'TRAITORS'});
+  const norm = intent.normalized;
 
   const bot =
     (intent.addressedPlayer &&
@@ -1775,8 +2910,19 @@ export function generateContextualTraitorChatReplies(
     return credB - credA;
   })[0];
 
-  if (intent.mentionedPlayer && intent.mentionedPlayer.role === 'FAITHFUL') {
-    const target = intent.mentionedPlayer;
+  // Highest real suspicion against the Traitors team (who is actually onto us!)
+  const topAccuser = aliveFaithfuls.slice().sort((a, b) => {
+    const suspA =
+      (state.relationalDb.suspicion[a.id]?.[bot.id] ?? 25) +
+      (state.relationalDb.suspicion[a.id]?.[speakerId] ?? 25);
+    const suspB =
+      (state.relationalDb.suspicion[b.id]?.[bot.id] ?? 25) +
+      (state.relationalDb.suspicion[b.id]?.[speakerId] ?? 25);
+    return suspB - suspA;
+  })[0];
+
+  // 1. Unclear gibberish inside Tower chat -> ask cleanly in Tower conspirator voice!
+  if (intent.type === 'CLARIFY_UNCLEAR') {
     return [
       {
         botId: bot.id,
@@ -1784,9 +2930,31 @@ export function generateContextualTraitorChatReplies(
           state,
           bot,
           speakerName,
-          scenario: 'TRAITOR_AGREE_KILL',
+          scenario: 'TRAITOR_CLARIFY_UNCLEAR',
+          evidencePolarity: 'TRAITOR_TOWER',
+          closingTone: 'TRAITOR_PLAN',
+          skipOpener: true,
+        }),
+      },
+    ];
+  }
+
+  // 2. Recruitment strategy discussion ("Reclutiamo qualcuno stanotte?")
+  if (matchesAny(norm, ['reclut', 'convert', 'sedurr', 'nuovo tradit', 'portare nella torre'])) {
+    const target =
+      intent.mentionedPlayer && intent.mentionedPlayer.role === 'FAITHFUL'
+        ? intent.mentionedPlayer
+        : topThreat;
+    return [
+      {
+        botId: bot.id,
+        text: composeNpcUtterance({
+          state,
+          bot,
+          speakerName,
+          scenario: 'TRAITOR_RECRUIT_DISCUSS',
           target,
-          evidencePolarity: 'NEUTRAL',
+          evidencePolarity: 'TRAITOR_TOWER',
           closingTone: 'TRAITOR_PLAN',
         }),
         targetId: target.id,
@@ -1794,7 +2962,138 @@ export function generateContextualTraitorChatReplies(
     ];
   }
 
-  if (intent.type === 'DISCUSS_SHIELD') {
+  // 3. Threat / Heat report ("Chi ci sta accusando alla tavola?", "Chi è il più pericoloso?")
+  if (
+    matchesAny(norm, [
+      'chi ci accusa',
+      'chi ci sta accus',
+      'chi sospetta di noi',
+      'chi ci punta',
+      'pericolos',
+      'incastr',
+      'minaccia',
+      'chi ha capito',
+      'ci ha scopert',
+      'chi sospettano',
+    ])
+  ) {
+    return [
+      {
+        botId: bot.id,
+        text: composeNpcUtterance({
+          state,
+          bot,
+          speakerName,
+          scenario: 'TRAITOR_THREAT_REPORT',
+          target: topAccuser,
+          evidencePolarity: 'TRAITOR_TOWER',
+          closingTone: 'TRAITOR_PLAN',
+        }),
+        targetId: topAccuser.id,
+      },
+    ];
+  }
+
+  // 4. Cover / Stealth / Fake-argument tactics ("Fingiamo di litigare", "Stai coperto domani", addressing fellow Traitor)
+  if (
+    matchesAny(norm, [
+      'stai copert',
+      'profilo basso',
+      'non esporti',
+      'non esporsi',
+      'fingiam',
+      'litig',
+      'separat',
+      'distanti',
+      'non difender',
+      'copertura',
+      'nascond',
+    ]) ||
+    (intent.mentionedPlayer && intent.mentionedPlayer.role === 'TRAITOR')
+  ) {
+    return [
+      {
+        botId: bot.id,
+        text: composeNpcUtterance({
+          state,
+          bot,
+          speakerName,
+          scenario: 'TRAITOR_COVER_AGREE',
+          evidencePolarity: 'TRAITOR_TOWER',
+          closingTone: 'TRAITOR_PLAN',
+        }),
+      },
+    ];
+  }
+
+  if (intent.type === 'COMPARE_TWO' && intent.mentionedPlayer && intent.secondaryPlayer) {
+    const candidates = [intent.mentionedPlayer, intent.secondaryPlayer].filter(
+      (p) => p.role === 'FAITHFUL'
+    );
+    if (candidates.length > 0) {
+      const best = candidates.slice().sort((a, b) => {
+        const credA = state.relationalDb.credibility[a.id] ?? 0;
+        const credB = state.relationalDb.credibility[b.id] ?? 0;
+        return credB - credA;
+      })[0];
+      return [
+        {
+          botId: bot.id,
+          text: composeNpcUtterance({
+            state,
+            bot,
+            speakerName,
+            scenario: 'TRAITOR_SUGGEST_KILL',
+            target: best,
+            evidencePolarity: 'TRAITOR_TOWER',
+            closingTone: 'TRAITOR_PLAN',
+          }),
+          targetId: best.id,
+        },
+      ];
+    }
+  }
+
+  if (intent.mentionedPlayer && intent.mentionedPlayer.role === 'FAITHFUL') {
+    const target = intent.mentionedPlayer;
+    const explicitKillCue = matchesAny(norm, [
+      'uccid',
+      'elimin',
+      'colpi',
+      'ammazz',
+      'fuori',
+      'stanotte',
+      'togliamo',
+      'facciamo fuori',
+      'bersaglio',
+      'vittima',
+      'secc',
+      'mandiamo a casa',
+    ]);
+    const isAssessmentQuery =
+      !explicitKillCue &&
+      (intent.type === 'ASK_OPINION_ON_PLAYER' ||
+        intent.type === 'DEFEND_MENTIONED' ||
+        intent.isDirectQuestion);
+
+    return [
+      {
+        botId: bot.id,
+        text: composeNpcUtterance({
+          state,
+          bot,
+          speakerName,
+          scenario: isAssessmentQuery ? 'TRAITOR_ASSESS_TARGET' : 'TRAITOR_AGREE_KILL',
+          target,
+          evidencePolarity: 'TRAITOR_TOWER',
+          closingTone: 'TRAITOR_PLAN',
+        }),
+        targetId: target.id,
+      },
+    ];
+  }
+
+  if (intent.type === 'CLAIM_SHIELD' || intent.type === 'ASK_SHIELD') {
     return [
       {
         botId: bot.id,
@@ -1804,7 +3103,7 @@ export function generateContextualTraitorChatReplies(
           speakerName,
           scenario: 'TRAITOR_SHIELD_WARN',
           target: topThreat,
-          evidencePolarity: 'NEUTRAL',
+          evidencePolarity: 'TRAITOR_TOWER',
           closingTone: 'TRAITOR_PLAN',
         }),
         targetId: topThreat.id,
@@ -1822,7 +3121,7 @@ export function generateContextualTraitorChatReplies(
           speakerName,
           scenario: 'TRAITOR_SUGGEST_KILL',
           target: topThreat,
-          evidencePolarity: 'NEUTRAL',
+          evidencePolarity: 'TRAITOR_TOWER',
           closingTone: 'TRAITOR_PLAN',
         }),
         targetId: topThreat.id,
@@ -1839,7 +3138,7 @@ export function generateContextualTraitorChatReplies(
         speakerName,
         scenario: 'TRAITOR_GENERAL',
         target: topThreat,
-        evidencePolarity: 'NEUTRAL',
+        evidencePolarity: 'TRAITOR_TOWER',
         closingTone: 'TRAITOR_PLAN',
       }),
     },
