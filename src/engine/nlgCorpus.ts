@@ -1651,12 +1651,13 @@ export function composeNpcUtterance(opts: ComposeNpcReplyOptions): string {
     );
     opener = interpolate(rawOpener, vars);
 
-    // Anti-name-parroting: if the last bot message already addressed speakerName, strip redundant vocative so dialogue feels natural
+    // Anti-name-parroting: strip redundant vocative from opener if recently named OR if stance already addresses speakerName
     const recentBotMsgs = isWhisper
       ? state.whispers.slice(-2).map((w) => w.text)
       : state.chat.filter((m) => m.channel === 'PUBLIC' && m.senderId !== null).slice(-2).map((m) => m.text);
     const recentlyNamedSpeaker =
-      speakerName.length >= 3 && recentBotMsgs.some((t) => t.includes(speakerName));
+      speakerName.length >= 3 &&
+      (recentBotMsgs.some((t) => t.includes(speakerName)) || stance.includes(speakerName));
     if (recentlyNamedSpeaker) {
       const escName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       opener = opener
@@ -1733,11 +1734,32 @@ export function composeNpcUtterance(opts: ComposeNpcReplyOptions): string {
     state.round <= 1
       ? fullArchClosings.filter((c) => !c.includes('incrociamo i voti'))
       : fullArchClosings;
+  const isSupportiveOrDefensive =
+    evidencePolarity === 'TRUSTWORTHY' ||
+    scenario === 'DEFEND_TARGET' ||
+    scenario === 'OPINION_TRUSTED' ||
+    scenario === 'EXPLAIN_WHY_TRUST' ||
+    scenario === 'TRUST_YES' ||
+    scenario === 'ALLIANCE_ACCEPT' ||
+    scenario === 'ALLIANCE_CONDITIONAL' ||
+    scenario === 'CLAIM_INNOCENCE_BELIEVE' ||
+    scenario === 'SOCIAL_THANKS_OR_APOLOGY' ||
+    scenario === 'THANK_DEFENDED_SELF';
   const filterTargetRefs = (pool: readonly string[]) => {
-    if (target) return pool;
-    const filtered = pool.filter(
-      (c) => !/questo nome|questo piano|stesso nome|su questo nome/i.test(c)
-    );
+    let filtered = pool;
+    if (!target) {
+      filtered = filtered.filter(
+        (c) => !/questo nome|questo piano|stesso nome|su questo nome|quel nome/i.test(c)
+      );
+    }
+    if (isSupportiveOrDefensive) {
+      filtered = filtered.filter(
+        (c) =>
+          !/faccio quel nome|metto quel nome|voto quel nome|quel nome al tavolo|fuori stasera|butto fuori|cartellino rosso|smascher|cade la maschera|cadere la maschera|sentenza|sotto processo|puzza di bugia/i.test(
+            c
+          )
+      );
+    }
     return filtered.length > 0 ? filtered : pool;
   };
   const fullToneClosings = filterTargetRefs([
@@ -1759,7 +1781,16 @@ export function composeNpcUtterance(opts: ComposeNpcReplyOptions): string {
             `close_${effectiveClosing}_${bot.id}`,
             fullToneClosings
           );
-  const closing = rawClosing ? interpolate(rawClosing, vars) : '';
+  let closing = rawClosing ? interpolate(rawClosing, vars) : '';
+  if (closing && speakerName.length >= 3 && (opener.includes(speakerName) || stance.includes(speakerName))) {
+    const escName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    closing = closing
+      .replace(new RegExp(`^${escName},\\s*`, 'i'), '')
+      .replace(new RegExp(`,\\s*${escName}(?=[,:.!?]|$)`, 'i'), '')
+      .replace(new RegExp(`\\s+${escName}(?=[,:.!?]|$)`, 'i'), '')
+      .trim();
+    if (closing.length > 0) closing = capitalizeFirst(closing);
+  }
 
   const ensureEnd = (s: string) => (/[.?!…]$/.test(s) ? s : `${s}.`);
 

@@ -14,6 +14,7 @@ export type DialogIntentType =
   | 'RECONSIDER_TARGET' // "E se invece fosse innocente?" (anaphoric doubt on recent suspect)
   | 'COMPARE_TWO' // "Meglio votare X o Y?", "Tra X e Y chi è traditore?"
   | 'ASK_OPINION_ON_PLAYER' // "Cosa pensi di X?", "Ti fidi di X?", "E di X?"
+  | 'ASK_WHO_TRUST' // "Di chi ti fidi?", "Chi ti sembra leale?"
   | 'ASK_TARGET' // "Chi votiamo?", "Chi è il traditore?", "Cosa facciamo?", "E tu?"
   | 'ASK_GAME_STATUS' // "Quanti traditori rimasti?", "A che punto siamo?"
   | 'ASK_TRUST_ME' // "Ti fidi di me?", "Sospetti di me?", "Perché dubitate di me?"
@@ -261,6 +262,11 @@ export function parsePlayerIntent(
     if (
       norm.startsWith(`${pNorm},`) ||
       norm.startsWith(`${pNorm} `) ||
+      norm.startsWith(`ehi ${pNorm}`) ||
+      norm.startsWith(`ciao ${pNorm}`) ||
+      norm.startsWith(`senti ${pNorm}`) ||
+      norm.startsWith(`scusa ${pNorm}`) ||
+      norm.startsWith(`dimmi ${pNorm}`) ||
       norm.endsWith(` ${pNorm}?`) ||
       norm.endsWith(` ${pNorm}`)
     ) {
@@ -673,7 +679,41 @@ export function parsePlayerIntent(
     return {...base, type: 'UNCERTAINTY'};
   }
 
-  // 6. Ask Role / Interrogate ("Sei un traditore?", "Sei leale?", "Stai mentendo?", "Hai sabotato tu?")
+  // 6. Ask Who Trusted ("Giulia, di chi ti fidi qui al tavolo?", "Chi ti sembra leale?") BEFORE interrogate/trust_me!
+  if (
+    matchesAny(norm, [
+      'di chi ti fid',
+      'di chi vi fidat',
+      'chi ti fidi',
+      'chi vi fidate',
+      'chi ti sembra leale',
+      'chi ti sembra pulit',
+      'chi ti sembra innocent',
+      'chi ti sembra sincer',
+      'su chi puoi contare',
+    ])
+  ) {
+    return {...base, mentionedPlayer: undefined, type: 'ASK_WHO_TRUST', isDirectQuestion: true};
+  }
+
+  // 6a. Ask Target priority when combined with "dimmi la verità: di chi sospetti davvero?"
+  const hasExplicitWhoSuspect = matchesAny(norm, [
+    'di chi sospett',
+    'di chi dubit',
+    'chi sospett',
+    'chi vot',
+    'chi mand',
+    'chi esili',
+    'chi e il tradit',
+    'chi sono i tradit',
+    'chi ti sembra sospett',
+    'su chi punt',
+  ]);
+  if (hasExplicitWhoSuspect && (!mentionedPlayer || (addressedPlayer && mentionedPlayer.id === addressedPlayer.id))) {
+    return {...base, mentionedPlayer: undefined, type: 'ASK_TARGET', isDirectQuestion: true};
+  }
+
+  // 6b. Ask Role / Interrogate ("Sei un traditore?", "Sei leale?", "Stai mentendo?", "Hai sabotato tu?")
   if (
     matchesAny(norm, [
       'sei un tradit',
@@ -682,19 +722,18 @@ export function parsePlayerIntent(
       'sei leale',
       'sei innocente',
       'stai mentend',
-      'dici la verita',
-      'dimmi la verita',
       'sei con noi',
-      'giura',
       'sei nella torre',
       'hai sabotato tu',
       'sei stato tu',
-    ])
+    ]) ||
+    (!hasExplicitWhoSuspect &&
+      matchesAny(norm, ['dici la verita', 'dimmi la verita', 'giura']))
   ) {
     return {...base, type: 'ASK_ROLE_INTERROGATE', isDirectQuestion: true};
   }
 
-  // 6b. Ask if bot changed their mind / persuasion check BEFORE generic ASK_OPINION ("Hai cambiato idea su X?", "Vieni con me su X?", "Ti ho convinto?")
+  // 6c. Ask if bot changed their mind / persuasion check BEFORE generic ASK_OPINION ("Hai cambiato idea su X?", "Vieni con me su X?", "Ti ho convinto?")
   if (
     matchesAny(norm, [
       'cambiato idea',
@@ -713,9 +752,11 @@ export function parsePlayerIntent(
     return {...base, type: 'ASK_CHANGED_MIND', isDirectQuestion: true};
   }
 
-  // 7. Ask Opinion about a SPECIFIC Player ("Cosa pensi di X?", "Ti fidi di X?", "Che ne dici di X?", "E di X?")
+  // 7. Ask Opinion about a SPECIFIC Third-Party Player ("Cosa pensi di X?", "Ti fidi di X?", "Elena, cosa pensi di X?")
+  // Never hijack direct vocative questions directed TO a bot about another topic ("Lorenzo, cosa ne pensi della prova?", "Vittorio, vuoi fare alleanza?")
   if (
     mentionedPlayer &&
+    (!addressedPlayer || mentionedPlayer.id !== addressedPlayer.id) &&
     (isQuestion ||
       matchesAny(norm, [
         'cosa pensi di',
@@ -745,36 +786,31 @@ export function parsePlayerIntent(
       return {...base, type: 'ACCUSE_MENTIONED'};
     }
 
-    // "Lorenzo, chi voti?" -> ASK_TARGET directed to Lorenzo!
-    if (
-      addressedPlayer &&
-      mentionedPlayer.id === addressedPlayer.id &&
-      matchesAny(norm, [
-        'chi vot',
-        'chi mand',
-        'chi esili',
-        'chi sospett',
-        'chi e',
-        'chi pensi',
-        'chi punti',
-        'chi hai',
-      ])
-    ) {
-      return {...base, mentionedPlayer: undefined, type: 'ASK_TARGET', isDirectQuestion: true};
-    }
+    return {...base, type: 'ASK_OPINION_ON_PLAYER', isDirectQuestion: true};
+  }
 
-    if (
-      isQuestion ||
-      !addressedPlayer ||
-      mentionedPlayer.id !== addressedPlayer.id
-    ) {
-      return {...base, type: 'ASK_OPINION_ON_PLAYER', isDirectQuestion: true};
+  // 7b. If the player addressed a single bot vocatively ("Lorenzo, cosa ne pensi della prova?"),
+  // check if they are asking about the bot itself vs another topic (mission, alliance, target, trust).
+  if (mentionedPlayer && addressedPlayer && mentionedPlayer.id === addressedPlayer.id) {
+    const pNorm = normalizeItalian(addressedPlayer.name.split(' ')[0]);
+    const askedExplicitlyAboutBot =
+      matchesAny(norm, [
+        `di ${pNorm}`,
+        `su ${pNorm}`,
+        `pensi di ${pNorm}`,
+        `fidi di ${pNorm}`,
+        `parlami di ${pNorm}`,
+      ]) && !norm.startsWith(`${pNorm},`);
+    if (askedExplicitlyAboutBot) {
+      return {...base, addressedPlayer: undefined, type: 'ASK_OPINION_ON_PLAYER', isDirectQuestion: true};
     }
   }
 
   // 8. Ask Trust in Me ("Ti fidi di me?", "Sospetti di me?", "Ma dai, sul serio pensi che sia io?")
   if (
     matchesAny(norm, [
+      'ti fidi di me',
+      'vi fidate di me',
       'ti fidi',
       'vi fidate',
       'fiducia',
@@ -794,7 +830,7 @@ export function parsePlayerIntent(
       'sul serio io',
     ])
   ) {
-    return {...base, type: 'ASK_TRUST_ME', isDirectQuestion: true};
+    return {...base, mentionedPlayer: undefined, type: 'ASK_TRUST_ME', isDirectQuestion: true};
   }
 
   // 9. Propose Alliance ("Alleiamoci", "Votiamo insieme", "Facciamo un patto", "Ci copriamo a vicenda")
@@ -948,7 +984,13 @@ export function parsePlayerIntent(
       'leale',
       'pulit',
       'buon',
-      'difend',
+      'lo difendo',
+      'la difendo',
+      'ti difendo',
+      'difendo ',
+      'difendiamo',
+      'difendet',
+      'a difesa di',
       'salvo',
       'salviamo',
       'sincer',
@@ -1013,6 +1055,12 @@ export function parsePlayerIntent(
       'colpa di',
       'non mi convince',
       'non convince',
+      'ti stai difendendo',
+      'si sta difendendo',
+      'ti difendi troppo',
+      'si difende troppo',
+      'sei tu il tradit',
+      'sei tu la tradit',
       'secondo me',
       'per me e',
       'per me sono',
@@ -1029,13 +1077,14 @@ export function parsePlayerIntent(
       norm.includes('non e ') ||
       norm.includes('non puo essere');
 
-    if ((mentionsTrust && !trustIsNegated) || (mentionsVoteOrAccuse && accuseIsNegated)) {
-      return {...base, type: 'DEFEND_MENTIONED'};
-    }
+    // Explicit accusation ("sei tu il traditore, ti stai difendendo troppo") always beats passive trust stems
     if ((mentionsVoteOrAccuse && !accuseIsNegated) || (mentionsTrust && trustIsNegated)) {
       return {...base, type: 'ACCUSE_MENTIONED'};
     }
-    if (isQuestion) {
+    if ((mentionsTrust && !trustIsNegated) || (mentionsVoteOrAccuse && accuseIsNegated)) {
+      return {...base, type: 'DEFEND_MENTIONED'};
+    }
+    if (isQuestion && (!addressedPlayer || mentionedPlayer.id !== addressedPlayer.id)) {
       return {...base, type: 'ASK_OPINION_ON_PLAYER'};
     }
   }
@@ -1152,6 +1201,22 @@ function pickTopSuspectForBot(
     candidates.map((p) => p.id)
   );
   return state.players.find((p) => p.id === dec.targetId) ?? candidates[0];
+}
+
+function pickMostTrustedForBot(
+  bot: Player,
+  state: RoomGameState,
+  excludeIds: string[]
+): Player | undefined {
+  const exclude = new Set([bot.id, ...excludeIds]);
+  const candidates = state.players.filter((p) => p.alive && !exclude.has(p.id));
+  if (candidates.length === 0) return undefined;
+  const db = state.relationalDb;
+  return [...candidates].sort((a, b) => {
+    const scoreA = (db.trust[bot.id]?.[a.id] ?? 0) - (db.suspicion[bot.id]?.[a.id] ?? 25);
+    const scoreB = (db.trust[bot.id]?.[b.id] ?? 0) - (db.suspicion[bot.id]?.[b.id] ?? 25);
+    return scoreB - scoreA;
+  })[0];
 }
 
 /**
@@ -1341,7 +1406,21 @@ export function generateContextualBotWhisper(
     });
   }
 
-  // 4. Ask Target ("Chi votiamo?")
+  // 4. Ask Target ("Chi votiamo?") or Ask Who Trusted ("Di chi ti fidi?")
+  if (intent.type === 'ASK_WHO_TRUST') {
+    const trusted = pickMostTrustedForBot(bot, state, [sender.id]);
+    return composeNpcUtterance({
+      state,
+      bot,
+      speakerName: sender.name,
+      scenario: 'OPINION_TRUSTED',
+      target: trusted,
+      evidencePolarity: 'TRUSTWORTHY',
+      closingTone: 'WHISPER_SECRET',
+      isWhisper: true,
+    });
+  }
+
   if (intent.type === 'ASK_TARGET') {
     return composeNpcUtterance({
       state,
@@ -1913,12 +1992,18 @@ export function generateContextualBotChatReplies(
     const responder = addressedBot ?? recentCtx.bot ?? pickOutspokenBot();
     if (responder) {
       chosenBotIds.add(responder.id);
-      const subject =
+      const askingAboutSelf = /\b(mi |di me|su di me|me\b|accusi me|accusate me)\b/.test(intent.normalized);
+      const lastWasAccuseSpeaker =
+        recentCtx.lastIntent === 'ACCUSE' && recentCtx.target?.id === speakerId;
+      const rawSubject =
         intent.mentionedPlayer && intent.mentionedPlayer.id !== responder.id
           ? intent.mentionedPlayer
-          : recentCtx.target ?? pickTopSuspectForBot(responder, state, [speakerId]);
+          : recentCtx.target && (recentCtx.target.id !== speakerId || askingAboutSelf || lastWasAccuseSpeaker)
+            ? recentCtx.target
+            : pickTopSuspectForBot(responder, state, [speakerId]);
+      const subject = rawSubject;
 
-      if (subject && subject.id === speakerId) {
+      if (subject && subject.id === speakerId && (askingAboutSelf || lastWasAccuseSpeaker)) {
         const botSuspOnSpeaker = db.suspicion[responder.id]?.[speakerId] ?? 25;
         const botTrustOnSpeaker = db.trust[responder.id]?.[speakerId] ?? 0;
         const actuallyTrustsSpeaker =
@@ -1937,6 +2022,10 @@ export function generateContextualBotChatReplies(
           targetId: speakerId,
         });
       } else {
+        const finalSubject =
+          subject && subject.id !== speakerId
+            ? subject
+            : pickTopSuspectForBot(responder, state, [speakerId]);
         const isSuspicious = recentCtx.lastIntent !== 'DEFEND';
         replies.push({
           botId: responder.id,
@@ -1945,13 +2034,39 @@ export function generateContextualBotChatReplies(
             bot: responder,
             speakerName,
             scenario: isSuspicious ? 'EXPLAIN_WHY_SUSPECT' : 'EXPLAIN_WHY_TRUST',
-            target: subject,
+            target: finalSubject,
             evidencePolarity: isSuspicious ? 'SUSPICIOUS' : 'TRUSTWORTHY',
             closingTone: isSuspicious ? 'PUSH_VOTE' : 'DEFEND_CALM',
           }),
-          targetId: subject?.id,
+          targetId: finalSubject?.id,
         });
       }
+    }
+    return replies;
+  }
+
+  // ------------------------------------------------------------------
+  // CASE 2b: Ask Who Bot Trusts ("Giulia, di chi ti fidi qui al tavolo?")
+  // ------------------------------------------------------------------
+  if (intent.type === 'ASK_WHO_TRUST') {
+    const responder = addressedBot ?? pickOutspokenBot();
+    if (responder) {
+      chosenBotIds.add(responder.id);
+      const trusted = pickMostTrustedForBot(responder, state, [speakerId]);
+      replies.push({
+        botId: responder.id,
+        text: composeNpcUtterance({
+          state,
+          bot: responder,
+          speakerName,
+          scenario: 'OPINION_TRUSTED',
+          target: trusted,
+          evidencePolarity: 'TRUSTWORTHY',
+          closingTone: 'DEFEND_CALM',
+        }),
+        intent: trusted ? 'DEFEND' : undefined,
+        targetId: trusted?.id,
+      });
     }
     return replies;
   }
