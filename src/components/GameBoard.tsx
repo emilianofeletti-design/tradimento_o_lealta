@@ -111,7 +111,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   useEffect(() => {
     const totalMsgs = view.chat.length + (view.whispers?.length ?? 0);
-    if (mobileTab === 'CHAT') {
+    if (mobileTab === 'CHAT' || totalMsgs < lastSeenChatCount) {
       setUnreadChat(0);
       setLastSeenChatCount(totalMsgs);
     } else if (totalMsgs > lastSeenChatCount) {
@@ -119,9 +119,13 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     }
   }, [view.chat.length, view.whispers?.length, mobileTab, lastSeenChatCount]);
 
-  // Bring user back to TABLE on critical secret action phases on mobile
+  // Bring user back to TABLE on critical secret action phases on mobile and reset channel on fresh match
   useEffect(() => {
+    if (view.phase === 'ROLE_REVEAL' && view.round <= 1) {
+      setChatChannel('PUBLIC');
+    }
     if (
+      view.phase === 'ROLE_REVEAL' ||
       view.phase === 'MISSION' ||
       view.phase === 'MINI_GAME' ||
       view.phase === 'BANISHMENT_VOTE' ||

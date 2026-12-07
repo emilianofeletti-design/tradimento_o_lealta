@@ -145,6 +145,7 @@ export interface Player {
   isBot: boolean;
   isHost: boolean;
   connected: boolean;
+  hasLeft?: boolean;
   alive: boolean;
   eliminatedBy: 'BANISHED' | 'MURDERED' | null;
   eliminatedRound: number | null;
@@ -261,7 +262,7 @@ export interface RoomGameState {
   activeEvent: GmEvent | null;
   // Mini-game challenge active this round
   activeChallenge: MiniGameChallenge | null;
-  challengeSubmissions: Record<string, {won: boolean; answer: string}>;
+  challengeSubmissions: Record<string, {won: boolean; answer: string; privateClue?: string}>;
   // Whispers & Eavesdropping
   whispers: WhisperMessage[];
   eavesdrops: EavesdroppedFragment[];

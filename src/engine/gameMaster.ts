@@ -198,10 +198,74 @@ export function createInitialRoomState(params: {
   if (params.mode === 'SOLO_OFFLINE') {
     syncBotRoster(state, state.tactics.totalBotFill);
   } else {
+    if (!params.tactics) {
+      state.tactics.totalBotFill = 0;
+    } else if (params.tactics.totalBotFill > 0) {
+      syncBotRoster(state, params.tactics.totalBotFill);
+    }
     assignResidualBotAvatars(state);
   }
 
   return state;
+}
+
+export function resetRoomToLobby(state: RoomGameState) {
+  state.phase = 'LOBBY';
+  state.round = 0;
+  state.prizePot = 0;
+  state.maxPrizePot = 50000;
+  state.phaseEndsAt = null;
+  state.storyArc = undefined;
+  state.usedEventTitles = [];
+  state.usedMiniGameKeys = [];
+  state.relationalDb = {
+    trust: {},
+    suspicion: {},
+    credibility: {},
+    heat: {},
+    alliances: [],
+    voteHistory: [],
+    statements: [],
+  };
+  state.chat = [];
+  state.chronicle = [];
+  state.activeEvent = null;
+  state.activeChallenge = null;
+  state.challengeSubmissions = {};
+  state.whispers = [];
+  state.eavesdrops = [];
+  state.readyConfirmations = {};
+  state.missionActions = {};
+  state.banishmentVotes = {};
+  state.runoffCandidates = null;
+  state.nightTraitorTargets = {};
+  state.nightTraitorMode = 'MURDER';
+  state.nightFaithfulNotes = {};
+  state.fireChoices = {};
+  state.lastResolution = null;
+  state.winner = null;
+  state.winReason = null;
+
+  state.players = state.players.filter((p) => p.isBot || !p.hasLeft);
+  for (const p of state.players) {
+    p.alive = true;
+    p.hasLeft = false;
+    p.eliminatedBy = null;
+    p.eliminatedRound = null;
+    p.role = 'FAITHFUL';
+    p.roleRevealedPublicly = false;
+    p.hasShield = false;
+    p.hasSpyPerk = false;
+    p.wasRecruited = false;
+  }
+
+  if (!state.players.some((p) => !p.isBot && p.isHost)) {
+    const firstHuman = state.players.find((p) => !p.isBot);
+    if (firstHuman) firstHuman.isHost = true;
+  }
+
+  assignResidualBotAvatars(state);
+  state.updatedAt = Date.now();
 }
 
 export function syncBotRoster(state: RoomGameState, desiredBotCount: number) {
@@ -255,6 +319,7 @@ export function addHumanPlayer(
   const existing = state.players.find((p) => p.id === playerId);
   if (existing) {
     existing.connected = true;
+    existing.hasLeft = false;
     if (name.trim()) {
       existing.name = name.trim().slice(0, 20);
       existing.initials = getInitials(existing.name);
@@ -975,18 +1040,20 @@ function resolveMiniGamePhase(state: RoomGameState) {
           -100,
           100
         );
-        // If a human won SECRET_DOSSIER, add a verified behavioral hint to activeEvent
-        if (!p.isBot) {
-          const aliveTraitors = alive.filter((t) => t.role === 'TRAITOR' && t.id !== p.id);
-          const aliveFaithfuls = alive.filter((f) => f.role === 'FAITHFUL' && f.id !== p.id);
-          if (aliveTraitors.length > 0 && aliveFaithfuls.length > 0) {
-            const tSample = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
-            const fSample = aliveFaithfuls[Math.floor(nextRandom(state) * aliveFaithfuls.length)];
-            const ordered = nextRandom(state) > 0.5 ? [tSample.name, fSample.name] : [fSample.name, tSample.name];
-            const clueText = `Dossier della Sfida: almeno uno tra ${ordered[0]} e ${ordered[1]} appartiene alla Torre dei Traditori.`;
-            addChronicle(state, 'Premio Dossier Segreto', clueText, 'gold');
-            addSystemChat(state, clueText);
-          }
+        if (!p.isBot && !sub.privateClue) {
+          addChronicle(
+            state,
+            'Premio Dossier Segreto',
+            `${p.name} ha ottenuto un frammento d'archivio riservato superando la sfida.`,
+            'gold'
+          );
+        } else if (!p.isBot && sub.privateClue) {
+          addChronicle(
+            state,
+            'Premio Dossier Segreto',
+            `${p.name} ha ricevuto un indizio privato riservato nel proprio dossier.`,
+            'gold'
+          );
         }
       }
     } else {
@@ -1458,10 +1525,74 @@ function allAliveHumansConfirmed(
   onlyRole?: Role
 ): boolean {
   const required = state.players.filter(
-    (p) => !p.isBot && p.alive && (!onlyRole || p.role === onlyRole)
+    (p) => !p.isBot && p.alive && !p.hasLeft && (!onlyRole || p.role === onlyRole)
   );
   if (required.length === 0) return true;
   return required.every((p) => Boolean(map[p.id]));
+}
+
+export function leaveRoomPlayer(
+  state: RoomGameState,
+  playerId: string
+): {removed: boolean; advanced: boolean; phaseChangedTo?: string} {
+  const idx = state.players.findIndex((p) => p.id === playerId && !p.isBot);
+  if (idx < 0) return {removed: false, advanced: false};
+  const leaving = state.players[idx];
+  const prevPhase = state.phase;
+
+  if (state.phase === 'LOBBY') {
+    const wasHost = leaving.isHost;
+    state.players.splice(idx, 1);
+    if (wasHost) {
+      const nextHost =
+        state.players.find((p) => !p.isBot && !p.hasLeft && p.connected) ||
+        state.players.find((p) => !p.isBot && !p.hasLeft);
+      if (nextHost) nextHost.isHost = true;
+    }
+    assignResidualBotAvatars(state);
+    state.updatedAt = Date.now();
+    return {removed: true, advanced: false};
+  }
+
+  leaving.connected = false;
+  leaving.hasLeft = true;
+  if (leaving.isHost) {
+    leaving.isHost = false;
+    const nextHost =
+      state.players.find((p) => !p.isBot && !p.hasLeft && p.connected) ||
+      state.players.find((p) => !p.isBot && !p.hasLeft);
+    if (nextHost) nextHost.isHost = true;
+  }
+
+  // If remaining active humans already submitted their actions for this phase, advance smoothly
+  const hasRemainingHuman = state.players.some((p) => !p.isBot && !p.hasLeft);
+  if (hasRemainingHuman && state.phase !== 'GAME_OVER') {
+    const nightCombined: Record<string, boolean> = {};
+    for (const id of Object.keys(state.nightTraitorTargets)) nightCombined[id] = true;
+    for (const id of Object.keys(state.nightFaithfulNotes)) nightCombined[id] = true;
+
+    const ready =
+      (state.phase === 'ROLE_REVEAL' && allAliveHumansConfirmed(state, state.readyConfirmations)) ||
+      (state.phase === 'MISSION' && allAliveHumansConfirmed(state, state.missionActions)) ||
+      (state.phase === 'MINI_GAME' && allAliveHumansConfirmed(state, state.readyConfirmations)) ||
+      (state.phase === 'ROUND_TABLE' && allAliveHumansConfirmed(state, state.readyConfirmations)) ||
+      (state.phase === 'BANISHMENT_VOTE' && allAliveHumansConfirmed(state, state.banishmentVotes)) ||
+      (state.phase === 'BANISHMENT_REVEAL' && allAliveHumansConfirmed(state, state.readyConfirmations)) ||
+      (state.phase === 'NIGHT_CONCLAVE' && allAliveHumansConfirmed(state, nightCombined)) ||
+      (state.phase === 'BREAKFAST_REVEAL' && allAliveHumansConfirmed(state, state.readyConfirmations)) ||
+      (state.phase === 'FIRE_OF_TRUTH' && allAliveHumansConfirmed(state, state.fireChoices));
+
+    if (ready) {
+      forceAdvancePhase(state);
+    }
+  }
+
+  state.updatedAt = Date.now();
+  return {
+    removed: true,
+    advanced: state.phase !== prevPhase,
+    phaseChangedTo: state.phase,
+  };
 }
 
 export function submitPlayerAction(
@@ -1488,9 +1619,8 @@ export function submitPlayerAction(
 
   if (!player.alive && state.phase !== 'ROLE_REVEAL') {
     if (
-      action.type === 'CONFIRM_READY' ||
-      action.type === 'FORCE_ADVANCE' ||
-      state.mode === 'SOLO_OFFLINE'
+      state.mode === 'SOLO_OFFLINE' ||
+      ((action.type === 'FORCE_ADVANCE' || action.type === 'CONFIRM_READY') && player.isHost)
     ) {
       forceAdvancePhase(state);
       state.updatedAt = Date.now();
@@ -1521,9 +1651,25 @@ export function submitPlayerAction(
     case 'MINI_GAME': {
       if (action.type === 'MINI_GAME_SUBMIT') {
         if (!state.challengeSubmissions[playerId]) {
+          let privateClue: string | undefined;
+          if (action.won && state.activeChallenge?.rewardType === 'SECRET_DOSSIER') {
+            const aliveOthers = state.players.filter((p) => p.alive && p.id !== playerId);
+            const aliveTraitors = aliveOthers.filter((t) => t.role === 'TRAITOR');
+            const aliveFaithfuls = aliveOthers.filter((f) => f.role === 'FAITHFUL');
+            if (aliveTraitors.length > 0 && aliveFaithfuls.length > 0) {
+              const tSample = aliveTraitors[Math.floor(nextRandom(state) * aliveTraitors.length)];
+              const fSample = aliveFaithfuls[Math.floor(nextRandom(state) * aliveFaithfuls.length)];
+              const ordered =
+                nextRandom(state) > 0.5
+                  ? [tSample.name, fSample.name]
+                  : [fSample.name, tSample.name];
+              privateClue = `Dossier Riservato: almeno uno tra ${ordered[0]} e ${ordered[1]} appartiene alla Torre dei Traditori.`;
+            }
+          }
           state.challengeSubmissions[playerId] = {
             won: Boolean(action.won),
             answer: action.answer || '',
+            privateClue,
           };
         }
       } else if (action.type === 'CONFIRM_READY') {
@@ -1999,6 +2145,7 @@ export function projectStateForPlayer(state: RoomGameState, viewerId: string): C
           rewardOrMalusLabel: state.challengeSubmissions[viewerId].won
             ? state.activeChallenge.rewardLabel
             : state.activeChallenge.malusLabel,
+          privateClue: state.challengeSubmissions[viewerId].privateClue,
         }
       : null;
 

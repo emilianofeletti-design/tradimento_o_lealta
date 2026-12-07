@@ -11,7 +11,9 @@ import {
   generateRoomCode,
   handleChatSubmission,
   handleWhisperSubmission,
+  leaveRoomPlayer,
   projectStateForPlayer,
+  resetRoomToLobby,
   startMatch,
   submitPlayerAction,
   updatePlayerAvatar,
@@ -385,11 +387,7 @@ async function startServer() {
 
       if (type === 'RESTART_TO_LOBBY') {
         if (!actor.isHost) return;
-        room.state.phase = 'LOBBY';
-        room.state.round = 0;
-        room.state.winner = null;
-        room.state.winReason = null;
-        room.state.updatedAt = Date.now();
+        resetRoomToLobby(room.state);
         broadcastRoomState(room);
         return;
       }
@@ -451,10 +449,23 @@ async function startServer() {
       }
 
       if (type === 'LEAVE_ROOM') {
+        const leaveRes = leaveRoomPlayer(room.state, client.playerId);
+        const roomCode = client.roomCode;
         room.clients.delete(client);
-        actor.connected = false;
         client.roomCode = null;
-        broadcastRoomState(room);
+        client.playerId = null;
+        if (
+          room.clients.size === 0 &&
+          room.state.players.every((p) => p.isBot || p.hasLeft)
+        ) {
+          rooms.delete(roomCode);
+        } else {
+          const notif =
+            leaveRes.advanced && leaveRes.phaseChangedTo
+              ? PHASE_NOTIFICATION_COPY[leaveRes.phaseChangedTo]
+              : undefined;
+          broadcastRoomState(room, notif);
+        }
       }
     });
 

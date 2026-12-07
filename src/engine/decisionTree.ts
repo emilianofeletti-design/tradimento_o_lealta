@@ -594,7 +594,14 @@ export function decideBotFireChoice(bot: Player, state: RoomGameState): FireChoi
     (p) => !p.alive && p.roleRevealedPublicly && p.role === 'TRAITOR'
   ).length;
   const totalPlayers = state.players.length;
-  const expectedMinTraitors = totalPlayers >= 11 ? 3 : totalPlayers >= 7 ? 2 : 1;
+  const expectedMinTraitors =
+    state.tactics.traitorCount === 'AUTO'
+      ? totalPlayers >= 11
+        ? 3
+        : totalPlayers >= 7
+          ? 2
+          : 1
+      : Math.min(Math.max(1, Math.floor(totalPlayers / 3)), state.tactics.traitorCount);
 
   // If mathematically fewer Traitors have been revealed than expected and >2 players remain, Faithfuls keep banishing!
   if (aliveOthers.length >= 2 && revealedTraitors < expectedMinTraitors) {
@@ -844,7 +851,7 @@ export function generateDeterministicBotWhisper(
     // Traitor whispering to a Faithful: pretend to be loyal ally and frame a Faithful scapegoat!
     const faithfulScapegoat = aliveOthers.find((p) => p.role === 'FAITHFUL') ?? aliveOthers[0];
     const scapeName = faithfulScapegoat ? faithfulScapegoat.name : topSuspectName;
-    return `Parliamo piano: secondo me ${scapeName} sta fingendo tranquillità ma svia l'attenzione. Se votiamo insieme possiamo isolarlo.`;
+    return `Parliamo piano: secondo me ${scapeName} sta fingendo tranquillità ma svia l'attenzione. Se votiamo insieme possiamo metterci al riparo.`;
   }
 
   // Faithful archetype branches

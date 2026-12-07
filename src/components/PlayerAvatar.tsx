@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {Check, Shuffle, Sparkles, X} from 'lucide-react';
 import {AVATAR_CATALOG, getAvatarById, getRandomAvatarId} from '../engine/avatars.ts';
 
@@ -63,6 +63,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
       title={name ? `${name} · ${avatar.label}` : avatar.label}
     >
       <img
+        key={avatar.sheetUrl}
         src={avatar.sheetUrl}
         alt={name || avatar.label}
         referrerPolicy="no-referrer"
@@ -102,6 +103,15 @@ export const AvatarPickerSelector: React.FC<AvatarPickerSelectorProps> = ({
   const [genderFilter, setGenderFilter] = useState<'ALL' | 'M' | 'F'>('ALL');
   const currentAvatar = getAvatarById(selectedAvatarId) ?? AVATAR_CATALOG[0];
   const takenSet = new Set(takenByOthersIds);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen]);
 
   const filteredCatalog = AVATAR_CATALOG.filter((a) =>
     genderFilter === 'ALL' ? true : a.gender === genderFilter
@@ -210,6 +220,9 @@ export const AvatarPickerSelector: React.FC<AvatarPickerSelectorProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Seleziona il tuo ritratto tra 40 personaggi"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm"
         >
           <div className="w-full max-w-2xl max-h-[88dvh] rounded-2xl border border-white/12 bg-[#14171C] shadow-2xl flex flex-col overflow-hidden">

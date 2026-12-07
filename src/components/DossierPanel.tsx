@@ -294,7 +294,7 @@ export const DossierPanel: React.FC<DossierPanelProps> = ({
               <div className="text-xs">
                 <span className="font-semibold text-[#E0CEF0]">Orecchio della Spia Attivo</span>
                 <p className="text-[#C4B2D8] mt-0.5 leading-relaxed">
-                  Hai vinto il perk d’indagine: la tua probabilità di origliare le conversazioni segrete è raddoppiata e le parole sono meno distorte.
+                  Hai vinto il perk d’indagine: intercetti automaticamente tutti i sussurri scambiati nei corridoi fra gli altri ospiti.
                 </p>
               </div>
             </div>

@@ -5,6 +5,7 @@ import {
   handleChatSubmission,
   handleWhisperSubmission,
   projectStateForPlayer,
+  resetRoomToLobby,
   startMatch,
   submitPlayerAction,
   updatePlayerAvatar,
@@ -114,6 +115,7 @@ export function useGameSession(
   const soloStateRef = useRef<RoomGameState | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeRoomRef = useRef<{roomCode: string; name: string} | null>(null);
+  const hasSyncedRoomRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<number | null>(null);
 
   const setPlayerName = useCallback((name: string) => {
@@ -161,6 +163,7 @@ export function useGameSession(
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
+      hasSyncedRoomRef.current = false;
       if (roomMeta) activeRoomRef.current = roomMeta;
 
       ws.onopen = () => {
@@ -173,6 +176,7 @@ export function useGameSession(
           const msg = JSON.parse(event.data);
           if (msg.type === 'STATE_SYNC' && msg.payload) {
             const synced = msg.payload as ClientGameView;
+            hasSyncedRoomRef.current = true;
             setView(synced);
             activeRoomRef.current = {
               roomCode: synced.roomCode,
@@ -185,6 +189,9 @@ export function useGameSession(
             onPushNotify(msg.payload.title, msg.payload.body, 'gold');
           } else if (msg.type === 'ERROR' && msg.payload?.message) {
             setError(msg.payload.message);
+            if (!hasSyncedRoomRef.current) {
+              activeRoomRef.current = null;
+            }
           }
         } catch {
           // Ignore malformed frames
@@ -209,13 +216,14 @@ export function useGameSession(
               roomCode: rejoin.roomCode,
               playerId,
               playerName: rejoin.name,
+              avatarId: playerAvatarId,
             },
             rejoin
           );
         }, 2500);
       };
     },
-    [closeSocket, onPushNotify, playerId, playerName]
+    [closeSocket, onPushNotify, playerAvatarId, playerId, playerName]
   );
 
   // Create online multiplayer room
@@ -321,6 +329,10 @@ export function useGameSession(
     try {
       closeSocket();
       const parsed = JSON.parse(raw) as RoomGameState;
+      parsed.usedEventTitles = parsed.usedEventTitles ?? [];
+      parsed.usedMiniGameKeys = parsed.usedMiniGameKeys ?? [];
+      parsed.eavesdrops = parsed.eavesdrops ?? [];
+      parsed.whispers = parsed.whispers ?? [];
       soloStateRef.current = parsed;
       setView(projectStateForPlayer(parsed, playerId));
     } catch {
@@ -378,10 +390,7 @@ export function useGameSession(
 
   const restartToLobby = useCallback(() => {
     if (soloStateRef.current) {
-      soloStateRef.current.phase = 'LOBBY';
-      soloStateRef.current.round = 0;
-      soloStateRef.current.winner = null;
-      soloStateRef.current.winReason = null;
+      resetRoomToLobby(soloStateRef.current);
       persistSoloState(soloStateRef.current);
       setView(projectStateForPlayer(soloStateRef.current, playerId));
       return;
