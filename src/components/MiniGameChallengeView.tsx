@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
   Award,
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Delete,
   Lock,
   RotateCcw,
   Scale,
@@ -16,6 +17,35 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {ClientGameView, MiniGameChallenge} from '../engine/types.ts';
+
+function normalizeCipherText(raw: string): string {
+  return raw
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '');
+}
+
+function getCorrectSolutionSummary(challenge: MiniGameChallenge): string | null {
+  switch (challenge.type) {
+    case 'CIPHER':
+      return challenge.cipherSolution ?? null;
+    case 'VAULT_LOCK':
+      return challenge.lockSolution ? challenge.lockSolution.join(' · ') : null;
+    case 'GOLD_SCALE':
+      return challenge.scaleOptions?.find((o) => o.isCorrect)?.label ?? null;
+    case 'LIAR_RIDDLE':
+      return challenge.riddleStatements?.find((s) => s.isCorrect)?.speaker ?? null;
+    case 'CHRONICLE_QUIZ':
+      return challenge.quizOptions?.find((o) => o.isCorrect)?.label ?? null;
+    case 'GOBLET_MEMORY':
+      if (!challenge.gobletSequence || !challenge.gobletNames) return null;
+      return challenge.gobletSequence.map((idx) => challenge.gobletNames?.[idx] ?? `#${idx + 1}`).join(' → ');
+    default:
+      return null;
+  }
+}
 
 interface MiniGameChallengeViewProps {
   challenge: MiniGameChallenge;
@@ -47,10 +77,15 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
 
   // Goblet / Lantern / Bell memory state
   const [gobletPlaybackIndex, setGobletPlaybackIndex] = useState<number>(-1);
-  const [isPlaybackActive, setIsPlaybackActive] = useState<boolean>(true);
+  const [gobletPlaybackStep, setGobletPlaybackStep] = useState<number>(0);
+  const [isPlaybackActive, setIsPlaybackActive] = useState<boolean>(
+    challenge.type === 'GOBLET_MEMORY'
+  );
   const [playerGobletInput, setPlayerGobletInput] = useState<number[]>([]);
+  const [lastClickedGoblet, setLastClickedGoblet] = useState<number>(-1);
 
   const timedOutChallengeIdRef = useRef<string | null>(null);
+  const isWaitingForOthers = view.myCurrentAction === 'READY';
 
   // Reset local interactive state whenever a new challenge starts
   useEffect(() => {
@@ -60,7 +95,11 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
     setSelectedOption('');
     setLockDigits([1, 1, 1]);
     setPlayerGobletInput([]);
-  }, [challenge.id, challenge.timeLimitSec]);
+    setGobletPlaybackIndex(-1);
+    setGobletPlaybackStep(0);
+    setLastClickedGoblet(-1);
+    setIsPlaybackActive(challenge.type === 'GOBLET_MEMORY');
+  }, [challenge.id, challenge.type, challenge.timeLimitSec]);
 
   // Sound chime
   const playBeep = (freq: number) => {
@@ -85,9 +124,10 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
     }
   };
 
-  // Timer countdown (pure state updater — never invoke parent setState inside updater)
+  // Timer countdown (paused during Goblet Memory playback so sequence demo never steals answer time)
+  const isTimerPaused = hasSubmitted || timeLeft <= 0 || (challenge.type === 'GOBLET_MEMORY' && isPlaybackActive);
   useEffect(() => {
-    if (hasSubmitted || timeLeft <= 0) return;
+    if (isTimerPaused) return;
     const interval = window.setInterval(() => {
       setTimerState((prev) => {
         const current = prev.challengeId === challenge.id ? prev.seconds : challenge.timeLimitSec;
@@ -95,7 +135,7 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [hasSubmitted, timeLeft <= 0, challenge.id, challenge.timeLimitSec]);
+  }, [isTimerPaused, challenge.id, challenge.timeLimitSec]);
 
   // Trigger timeout submission cleanly after render when countdown reaches 0 for the current challenge
   useEffect(() => {
@@ -111,41 +151,81 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
     }
   }, [timerState.challengeId, timerState.seconds, challenge.id, hasSubmitted, isAlive, onSubmitResult]);
 
-  // Goblet playback sequence
+  // Goblet playback sequence with clear dark off-gap between flashes so consecutive identical indices are unmistakable
   useEffect(() => {
     if (challenge.type !== 'GOBLET_MEMORY' || !challenge.gobletSequence || hasSubmitted) return;
     setIsPlaybackActive(true);
     setPlayerGobletInput([]);
     setGobletPlaybackIndex(-1);
+    setGobletPlaybackStep(0);
 
     const seq = challenge.gobletSequence;
-    let step = 0;
-    const timer = window.setInterval(() => {
-      if (step < seq.length) {
-        setGobletPlaybackIndex(seq[step]);
-        playBeep(320 + seq[step] * 90);
-        step += 1;
-      } else {
-        window.clearInterval(timer);
+    const timeouts: number[] = [];
+    const INITIAL_DELAY_MS = 450;
+    const LIT_MS = 460;
+    const GAP_MS = 240;
+    const STEP_MS = LIT_MS + GAP_MS;
+
+    seq.forEach((itemIdx, stepIdx) => {
+      const startAt = INITIAL_DELAY_MS + stepIdx * STEP_MS;
+      timeouts.push(
+        window.setTimeout(() => {
+          setGobletPlaybackStep(stepIdx + 1);
+          setGobletPlaybackIndex(itemIdx);
+          playBeep(320 + itemIdx * 90);
+        }, startAt)
+      );
+      timeouts.push(
+        window.setTimeout(() => {
+          setGobletPlaybackIndex(-1);
+        }, startAt + LIT_MS)
+      );
+    });
+
+    timeouts.push(
+      window.setTimeout(() => {
         setGobletPlaybackIndex(-1);
         setIsPlaybackActive(false);
-      }
-    }, 650);
+      }, INITIAL_DELAY_MS + seq.length * STEP_MS)
+    );
 
-    return () => window.clearInterval(timer);
-  }, [challenge.id, challenge.type, hasSubmitted]);
+    return () => {
+      timeouts.forEach((id) => window.clearTimeout(id));
+    };
+  }, [challenge.id, challenge.type, challenge.gobletSequence, hasSubmitted]);
+
+  // Track which scrambled letter tiles have already been used in cipherInput (respecting letter multiplicity)
+  const usedCipherTileIndices = useMemo(() => {
+    const used = new Set<number>();
+    if (challenge.type !== 'CIPHER' || !challenge.scrambledWord) return used;
+    const tiles = challenge.scrambledWord.split('');
+    const normalizedChars = normalizeCipherText(cipherInput).split('');
+    for (const ch of normalizedChars) {
+      const matchIdx = tiles.findIndex((tileChar, idx) => tileChar === ch && !used.has(idx));
+      if (matchIdx !== -1) {
+        used.add(matchIdx);
+      }
+    }
+    return used;
+  }, [challenge.type, challenge.scrambledWord, cipherInput]);
 
   const handleCipherSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (hasSubmitted || !isAlive) return;
-    const clean = cipherInput.trim().toUpperCase();
-    const isCorrect = clean === (challenge.cipherSolution || '').toUpperCase();
+    const clean = normalizeCipherText(cipherInput);
+    const target = normalizeCipherText(challenge.cipherSolution || '');
+    const isCorrect = clean.length > 0 && clean === target;
     onSubmitResult(isCorrect, clean);
   };
 
   const handleGobletClick = (idx: number) => {
     if (hasSubmitted || !isAlive || isPlaybackActive) return;
     playBeep(320 + idx * 90);
+    setLastClickedGoblet(idx);
+    window.setTimeout(() => {
+      setLastClickedGoblet((cur) => (cur === idx ? -1 : cur));
+    }, 220);
+
     const nextInput = [...playerGobletInput, idx];
     setPlayerGobletInput(nextInput);
 
@@ -250,18 +330,28 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
           {challenge.type === 'CIPHER' && (
             <div className="space-y-4">
               <div className="rounded-xl border border-white/10 bg-[#0E1012] p-5 text-center space-y-3">
-                <span className="text-xs text-[#8E949E]">Lettere disordinate:</span>
+                <span className="text-xs text-[#8E949E]">
+                  Lettere disordinate ({(challenge.scrambledWord || '').length} lettere):
+                </span>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {(challenge.scrambledWord || '').split('').map((letter, idx) => (
-                    <button
-                      key={`${letter}_${idx}`}
-                      type="button"
-                      onClick={() => setCipherInput((prev) => prev + letter)}
-                      className="min-h-[44px] min-w-[44px] px-3 rounded-lg border border-[#C9A45C]/40 bg-[#1D2128] font-mono text-lg font-bold text-[#E9D39D] hover:bg-[#C9A45C]/20 transition-colors cursor-pointer"
-                    >
-                      {letter}
-                    </button>
-                  ))}
+                  {(challenge.scrambledWord || '').split('').map((letter, idx) => {
+                    const isUsed = usedCipherTileIndices.has(idx);
+                    return (
+                      <button
+                        key={`${letter}_${idx}`}
+                        type="button"
+                        disabled={isUsed}
+                        onClick={() => setCipherInput((prev) => prev + letter)}
+                        className={`min-h-[44px] min-w-[44px] px-3 rounded-lg border font-mono text-lg font-bold transition-colors ${
+                          isUsed
+                            ? 'border-white/8 bg-[#12151A] text-[#555B66] opacity-40 cursor-not-allowed'
+                            : 'border-[#C9A45C]/40 bg-[#1D2128] text-[#E9D39D] hover:bg-[#C9A45C]/20 cursor-pointer'
+                        }`}
+                      >
+                        {letter}
+                      </button>
+                    );
+                  })}
                 </div>
                 {challenge.cipherHint && (
                   <p className="text-xs text-[#C4C7CE] italic mt-2">
@@ -283,9 +373,21 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
                   />
                   <button
                     type="button"
+                    disabled={!cipherInput}
+                    onClick={() => setCipherInput((prev) => prev.slice(0, -1))}
+                    title="Cancella ultima lettera"
+                    aria-label="Cancella ultima lettera"
+                    className="min-h-[46px] min-w-[46px] px-3 rounded-xl border border-white/12 text-xs text-[#8E949E] hover:text-white disabled:opacity-35 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Delete className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!cipherInput}
                     onClick={() => setCipherInput('')}
-                    title="Cancella lettere"
-                    className="min-h-[46px] min-w-[46px] px-3 rounded-xl border border-white/12 text-xs text-[#8E949E] hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                    title="Svuota tutto"
+                    aria-label="Svuota tutto"
+                    className="min-h-[46px] min-w-[46px] px-3 rounded-xl border border-white/12 text-xs text-[#8E949E] hover:text-white disabled:opacity-35 flex items-center justify-center shrink-0 cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" />
                   </button>
@@ -307,14 +409,14 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
               <div className="text-center">
                 <p className="text-xs text-[#8E949E]">
                   {isPlaybackActive
-                    ? 'Osserva con attenzione la sequenza luminosa...'
-                    : `Tocca gli elementi nell’ordine esatto (${playerGobletInput.length}/${challenge.gobletSequence?.length})`}
+                    ? `Osserva la sequenza luminosa (${Math.min(gobletPlaybackStep, challenge.gobletSequence?.length ?? 0)}/${challenge.gobletSequence?.length ?? 0})...`
+                    : `Tocca gli elementi nell’ordine esatto (${playerGobletInput.length}/${challenge.gobletSequence?.length ?? 0})`}
                 </p>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {(challenge.gobletNames || []).map((name, idx) => {
-                  const isFlashing = gobletPlaybackIndex === idx;
+                  const isFlashing = gobletPlaybackIndex === idx || lastClickedGoblet === idx;
                   const colors = [
                     'border-[#C9A45C] text-[#E9D39D]',
                     'border-[#C94A4A] text-[#F09A9A]',
@@ -327,14 +429,16 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
                       type="button"
                       disabled={isPlaybackActive}
                       onClick={() => handleGobletClick(idx)}
-                      className={`min-h-[96px] p-4 rounded-xl border flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+                      className={`min-h-[96px] p-4 rounded-xl border flex flex-col items-center justify-center gap-2 transition-all duration-150 ${
+                        isPlaybackActive ? 'cursor-default' : 'cursor-pointer'
+                      } ${
                         isFlashing
-                          ? 'bg-white/20 scale-105 border-white shadow-xl'
+                          ? 'bg-white/25 scale-105 border-white shadow-xl'
                           : 'bg-[#101316] border-white/10 hover:border-white/30'
                       } ${colors[idx % colors.length]}`}
                     >
                       <Sparkles
-                        className={`w-6 h-6 ${isFlashing ? 'animate-pulse text-white' : ''}`}
+                        className={`w-6 h-6 ${isFlashing ? 'text-white scale-110' : ''}`}
                       />
                       <span className="text-xs font-semibold text-center">{name}</span>
                     </button>
@@ -344,7 +448,7 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
 
               {isPlaybackActive && (
                 <div className="text-center text-xs text-[#C9A45C] animate-pulse">
-                  Riproduzione in corso...
+                  Riproduzione sequenza in corso (timer in pausa)...
                 </div>
               )}
             </div>
@@ -555,23 +659,44 @@ export const MiniGameChallengeView: React.FC<MiniGameChallengeViewProps> = ({
               <XCircle className="w-12 h-12 text-[#C94A4A]" />
             )}
           </div>
-          <div>
+          <div className="space-y-1.5">
             <h3 className="font-display text-lg font-semibold text-white">
               {myResult?.won ? 'Sfida Superata!' : 'Sfida Fallita!'}
             </h3>
-            <p className="mt-1 text-sm text-[#A2A7B0]">
+            <p className="text-sm text-[#A2A7B0]">
               {myResult?.won
                 ? `Hai conquistato: ${challenge.rewardLabel}`
                 : `Hai subito il malus: ${challenge.malusLabel}`}
             </p>
+            {getCorrectSolutionSummary(challenge) && (
+              <div className="mt-3 rounded-lg border border-white/10 bg-[#15181C] px-3.5 py-2.5 text-xs text-[#DFDCD4] space-y-1">
+                <div>
+                  <span className="text-[#8E949E]">Soluzione corretta: </span>
+                  <span className="font-semibold text-[#E9D39D]">
+                    {getCorrectSolutionSummary(challenge)}
+                  </span>
+                </div>
+                {challenge.explanation && (
+                  <p className="text-[#A2A7B0] leading-relaxed">{challenge.explanation}</p>
+                )}
+              </div>
+            )}
+            {myResult?.privateClue && (
+              <div className="mt-2 rounded-lg border border-[#C9A45C]/35 bg-[#C9A45C]/10 px-3.5 py-2.5 text-xs text-[#E9D39D]">
+                {myResult.privateClue}
+              </div>
+            )}
           </div>
 
           <button
             type="button"
+            disabled={isWaitingForOthers}
             onClick={onAdvance}
-            className="w-full min-h-[46px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+            className="w-full min-h-[46px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] disabled:opacity-50 transition-colors cursor-pointer"
           >
-            Avanza alla Tavola Rotonda
+            {isWaitingForOthers
+              ? 'In attesa degli altri ospiti...'
+              : 'Avanza alla Tavola Rotonda'}
           </button>
         </div>
       )}

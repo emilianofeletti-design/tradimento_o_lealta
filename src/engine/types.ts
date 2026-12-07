@@ -77,6 +77,8 @@ export interface MiniGameChallenge {
   // CHRONICLE_QUIZ (Match-aware / deductive multiple choice)
   quizQuestion?: string;
   quizOptions?: {id: string; label: string; isCorrect: boolean}[];
+  // Optional post-answer explanation shown after submission
+  explanation?: string;
 }
 
 export interface MiniGameResult {

@@ -78,6 +78,7 @@ interface ScaleRiddleDef {
   key: string;
   title: string;
   question: string;
+  explanation?: string;
   options: Array<{id: string; label: string; clue: string; isCorrect: boolean}>;
 }
 
@@ -86,6 +87,7 @@ const SCALE_RIDDLES: ScaleRiddleDef[] = [
     key: 'scale_weights_1',
     title: 'La Bilancia dei Tre Forzieri',
     question: 'Solo il forziere autentico pesa esattamente 18 once ed ha un numero pari di sigilli.',
+    explanation: 'La Cassa del Lupo è l’unica a pesare 18 once e avere un numero pari di sigilli (4).',
     options: [
       {id: 'a', label: 'Cassa del Falco', clue: 'Pesa 14 once. Porta 2 sigilli di ceralacca dorata.', isCorrect: false},
       {id: 'b', label: 'Cassa del Lupo', clue: 'Pesa 18 once. Porta 4 sigilli d’argento intatti.', isCorrect: true},
@@ -96,10 +98,11 @@ const SCALE_RIDDLES: ScaleRiddleDef[] = [
     key: 'scale_inscription_2',
     title: 'Le Tre Pergamene Sigillate',
     question: 'Esattamente UNA sola iscrizione sui forzieri dice la verità. Quale scrigno contiene l’oro?',
+    explanation: 'Solo con l’oro nello Scrigno d’Argento esiste un’unica iscrizione vera (quella dello Scrigno di Ferro). Negli altri due casi ci sarebbero due affermazioni vere.',
     options: [
       {id: 'a', label: 'Scrigno d’Oro', clue: 'Incisione: "L’oro è dentro questo scrigno."', isCorrect: false},
-      {id: 'b', label: 'Scrigno d’Argento', clue: 'Incisione: "L’oro NON è in questo scrigno."', isCorrect: false},
-      {id: 'c', label: 'Scrigno di Ferro', clue: 'Incisione: "L’oro NON è nello Scrigno d’Oro."', isCorrect: true},
+      {id: 'b', label: 'Scrigno d’Argento', clue: 'Incisione: "L’oro NON è in questo scrigno."', isCorrect: true},
+      {id: 'c', label: 'Scrigno di Ferro', clue: 'Incisione: "L’oro NON è nello Scrigno d’Oro."', isCorrect: false},
     ],
   },
   {
@@ -311,7 +314,7 @@ const VAULT_LOCKS: VaultLockDef[] = [
     clues: [
       'Le tre cifre sono tutte uguali.',
       'La loro somma totale è 18.',
-      'È un numero pari.',
+      'Ogni cifra è pari.',
     ],
     solution: [6, 6, 6],
   },
@@ -345,6 +348,7 @@ interface LiarRiddleDef {
   title: string;
   description: string;
   rule: string;
+  explanation?: string;
   statements: Array<{id: string; speaker: string; quote: string; isCorrect: boolean}>;
 }
 
@@ -365,6 +369,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     //Wait: if A took it -> A(F), B(T), C(T) = 2T.
     // If B took it -> A(T), B(F), C(T) = 2T.
     // If C took it -> A(F), B(T), C(F) = 1T! UNIQUE! Only B tells the truth!
+    explanation: 'Solo se l’Archivista è il colpevole esiste un unico testimone sincero (il Maggiordomo).',
     statements: [
       {id: 'a', speaker: 'Il Guardiano', quote: '"La chiave l’ha presa il Maggiordomo!"', isCorrect: false},
       {id: 'b', speaker: 'Il Maggiordomo', quote: '"Io non ho toccato la chiave."', isCorrect: false},
@@ -376,23 +381,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'L’Alibi della Cantina',
     description: 'Qualcuno ha sabotato le botti d’oro nella cantina segreta.',
     rule: 'Regola: esattamente UNO dei tre MENTE. Chi è il sabotatore?',
-    // Classic 1-liar triad:
-    // A: "Non sono io" | B: "È stato C" | C: "B sta mentendo"
-    // If A: A(F), B(F), C(T) = 2 liars.
-    // If B: A(T), B(F), C(T) = 1 liar (B)! UNIQUE!
-    // If C: A(T), B(T), C(F) = 1 liar (C)! Wait -> 2 solutions! Avoid!
-    // Let's verify exact unique 1-liar triad:
-    // A: "Non sono io" | B: "Non sono io" | C: "È stato A"
-    // If A: A(F), B(T), C(T) -> 1 liar (A)!
-    // If B: A(T), B(F), C(F) -> 2 liars.
-    // If C: A(T), B(T), C(F) -> 1 liar (C)! Still 2!
-    // Exact unique 1-liar triad:
-    // A: "È stato B" | B: "È stato C" | C: "Non sono stato io"
-    // Check:
-    // If A: A(F), B(F), C(T) -> 2 liars.
-    // If B: A(T), B(F), C(T) -> 1 liar (B)! UNIQUE!
-    // If C: A(F), B(T), C(F) -> 2 liars.
-    // YES! 100% mathematically unique solution = B!
+    explanation: 'Solo se il sabotatore è il Corriere c’è un unico bugiardo (il Corriere stesso, mentre Dama e Cuoco dicono il vero).',
     statements: [
       {id: 'a', speaker: 'La Dama', quote: '"Il sabotatore è il Corriere!"', isCorrect: false},
       {id: 'b', speaker: 'Il Corriere', quote: '"È stato il Cuoco a sabotare le botti."', isCorrect: true},
@@ -404,23 +393,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'Il Biglietto nella Torre',
     description: 'Uno dei tre ospiti ha lasciato un messaggio anonimo sulla tavola.',
     rule: 'Regola: esattamente UNO dei tre dice la verità. Chi ha scritto il biglietto?',
-    // Unique 1-truth triad:
-    // A: "L'ha scritto B" | B: "L'ha scritto C" | C: "Non l'ho scritto io" -> wait:
-    // If A: A(F), B(F), C(T) -> 1T (C)!
-    // If B: A(T), B(F), C(T) -> 2T.
-    // If C: A(F), B(T), C(F) -> 1T (B)! Two solutions.
-    // Exact unique 1-truth triad:
-    // A: "Non sono io" | B: "L'ha scritto A" | C: "Non sono io"
-    // If A: A(F), B(T), C(T) -> 2T.
-    // If B: A(T), B(F), C(T) -> 2T.
-    // If C: A(T), B(F), C(F) -> 1T (only A)!Wait: what if B is culprit? Use B & C saying "Non sono io" and A saying "È stato B" -> culprit C (already liar_1).
-    // Permute roles so culprit = A:
-    // A: "Non sono io" | B: "È stato C" | C: "Non sono io"
-    // Check:
-    // If A: A(F), B(F), C(T) -> 1T (only C)! UNIQUE!
-    // If B: A(T), B(F), C(T) -> 2T.
-    // If C: A(T), B(T), C(F) -> 2T.
-    // 100% mathematically unique solution = A!
+    explanation: 'Solo se il biglietto l’ha scritto il Conte esiste un’unica frase vera (quella del Medico).',
     statements: [
       {id: 'a', speaker: 'Il Conte', quote: '"Io non ho scritto quel biglietto."', isCorrect: true},
       {id: 'b', speaker: 'La Marchesa', quote: '"L’ha scritto il Medico!"', isCorrect: false},
@@ -432,12 +405,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'Lo Scudo Scomparso',
     description: 'Uno dei tre servi ha nascosto lo Scudo d’oro prima della prova.',
     rule: 'Regola: esattamente UNO dei tre MENTE. Chi ha nascosto lo Scudo?',
-    // Unique 1-liar triad (permuted so culprit = C):
-    // A: "Non sono io" | B: "È stato C" | C: "È stato A"
-    // Check:
-    // If A: A(F), B(F), C(T) -> 2 liars.
-    // If B: A(T), B(F), C(F) -> 2 liars.
-    // If C: A(T), B(T), C(F) -> 1 liar (C)! UNIQUE!
+    explanation: 'Solo se è stato il Cocchiere c’è un unico bugiardo (il Cocchiere stesso).',
     statements: [
       {id: 'a', speaker: 'Lo Scudiero', quote: '"Io non ho nascosto lo Scudo."', isCorrect: false},
       {id: 'b', speaker: 'La Cameriera', quote: '"Lo Scudo l’ha nascosto il Cocchiere."', isCorrect: false},
@@ -449,12 +417,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'La Torcia Spenta',
     description: 'Qualcuno ha spento le torce nel corridoio durante il blackout.',
     rule: 'Regola: esattamente UNO dei tre dice la verità. Chi ha spento le torce?',
-    // Unique 1-truth triad (permuted so culprit = B):
-    // A: "Non sono io" | B: "Non sono io" | C: "È stato A"
-    // Check:
-    // If A: A(F), B(T), C(T) -> 2T.
-    // If B: A(T), B(F), C(F) -> 1T (only A)! UNIQUE!
-    // If C: A(T), B(T), C(F) -> 2T.
+    explanation: 'Solo se è stata la Sarta esiste un’unica testimonianza vera (quella del Fabbro).',
     statements: [
       {id: 'a', speaker: 'Il Fabbro', quote: '"Non sono stato io a spegnere le torce."', isCorrect: false},
       {id: 'b', speaker: 'La Sarta', quote: '"Io non ho toccato nessuna torcia."', isCorrect: true},
@@ -466,12 +429,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'L’Anello del Castello',
     description: 'L’anello con sigillo è stato rubato dallo studio del Game Master.',
     rule: 'Regola: esattamente UNO dei tre MENTE. Chi ha rubato l’anello?',
-    // Unique 1-liar triad (permuted so culprit = A):
-    // A: "È stato B" | B: "Non sono stato io" | C: "È stato A"
-    // Check:
-    // If A: A(F), B(T), C(T) -> 1 liar (A)! UNIQUE!
-    // If B: A(T), B(F), C(F) -> 2 liars.
-    // If C: A(F), B(T), C(F) -> 2 liars.
+    explanation: 'Solo se il ladro è il Notaio esiste un unico bugiardo (il Notaio stesso).',
     statements: [
       {id: 'a', speaker: 'Il Notaio', quote: '"L’anello l’ha preso il Musicista!"', isCorrect: true},
       {id: 'b', speaker: 'Il Musicista', quote: '"Io non ho preso l’anello."', isCorrect: false},
@@ -483,8 +441,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'La Finestra Aperta',
     description: 'Qualcuno ha lasciato aperta la finestra della biblioteca per fare entrare un complice.',
     rule: 'Regola: esattamente UNO dei tre dice la verità. Chi ha aperto la finestra?',
-    // Unique 1-truth triad -> culprit C:
-    // A: "È stato B" | B: "Non sono io" | C: "Non sono io" -> if C: A(F), B(T), C(F) = 1T!
+    explanation: 'Solo se è stato il Mercante esiste un unico testimone sincero (l’Orologiaio).',
     statements: [
       {id: 'a', speaker: 'Il Bibliotecario', quote: '"La finestra l’ha aperta l’Orologiaio."', isCorrect: false},
       {id: 'b', speaker: 'L’Orologiaio', quote: '"Io non sono nemmeno entrato in biblioteca."', isCorrect: false},
@@ -496,8 +453,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
     title: 'Il Registro Alterato',
     description: 'Una pagina del registro dei voti è stata strappata prima della Tavola Rotonda.',
     rule: 'Regola: esattamente UNO dei tre MENTE. Chi ha strappato la pagina?',
-    // Unique 1-liar triad -> culprit B:
-    // A: "È stato B" | B: "È stato C" | C: "Non sono io"
+    explanation: 'Solo se è stato l’Alchimista c’è un unico bugiardo (l’Alchimista stesso).',
     statements: [
       {id: 'a', speaker: 'Il Capitano', quote: '"Ho visto l’Alchimista vicino al registro: è stato lui."', isCorrect: false},
       {id: 'b', speaker: 'L’Alchimista', quote: '"È stato l’Araldo a strappare la pagina!"', isCorrect: true},
@@ -512,6 +468,7 @@ const LIAR_RIDDLES: LiarRiddleDef[] = [
 interface QuizDef {
   key: string;
   question: string;
+  explanation?: string;
   options: Array<{id: string; label: string; isCorrect: boolean}>;
 }
 
@@ -519,6 +476,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_1',
     question: 'Un orologio suona 6 rintocchi in 10 secondi (tra il 1° e il 6°). Quanti secondi servono per 12 rintocchi?',
+    explanation: 'Tra 6 rintocchi ci sono 5 intervalli (2 secondi ciascuno). Per 12 rintocchi gli intervalli sono 11, quindi 22 secondi.',
     options: [
       {id: 'a', label: '20 secondi', isCorrect: false},
       {id: 'b', label: '22 secondi', isCorrect: true},
@@ -528,6 +486,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_2',
     question: 'In un corridoio buio hai 1 fiammifero, una candela, una lanterna e un camino. Cosa accendi per primo?',
+    explanation: 'Prima di accendere qualsiasi altra cosa devi accendere il fiammifero.',
     options: [
       {id: 'a', label: 'Il fiammifero', isCorrect: true},
       {id: 'b', label: 'La lanterna', isCorrect: false},
@@ -537,6 +496,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_3',
     question: 'Se superi il secondo classificato nella gara dello Scudo, in che posizione ti trovi?',
+    explanation: 'Superando chi era secondo prendi esattamente il suo posto: sei secondo.',
     options: [
       {id: 'a', label: 'Primo', isCorrect: false},
       {id: 'b', label: 'Secondo', isCorrect: true},
@@ -546,6 +506,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_4',
     question: 'Tre forzieri contengono ciascuno due scrigni, e ogni scrigno contiene tre monete. Quante monete in totale?',
+    explanation: '3 forzieri × 2 scrigni × 3 monete = 18 monete.',
     options: [
       {id: 'a', label: '12 monete', isCorrect: false},
       {id: 'b', label: '15 monete', isCorrect: false},
@@ -555,6 +516,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_5',
     question: 'Alla Tavola Rotonda ci sono 8 ospiti: 2 sono Traditori. Se i Leali esiliano 1 Traditore e di notte cade 1 Leale, quanti Leali restano?',
+    explanation: 'All’inizio i Leali sono 6 (8 − 2). L’esilio elimina un Traditore, poi di notte cade 1 Leale: restano 5 Leali.',
     options: [
       {id: 'a', label: '4 Leali', isCorrect: false},
       {id: 'b', label: '5 Leali', isCorrect: true},
@@ -564,6 +526,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_6',
     question: 'Un messaggero percorre 12 km verso nord, poi 5 km verso est e poi 12 km verso sud. Quanto dista dal punto di partenza?',
+    explanation: 'I 12 km a nord e i 12 km a sud si annullano, lasciando solo 5 km verso est.',
     options: [
       {id: 'a', label: '5 km', isCorrect: true},
       {id: 'b', label: '12 km', isCorrect: false},
@@ -573,6 +536,7 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_7',
     question: 'Quale numero completa la sequenza dei sigilli della Torre: 2, 6, 12, 20, 30, ...?',
+    explanation: 'Gli incrementi crescono di 2 ogni volta (+4, +6, +8, +10, +12): 30 + 12 = 42.',
     options: [
       {id: 'a', label: '40', isCorrect: false},
       {id: 'b', label: '42', isCorrect: true},
@@ -582,8 +546,9 @@ const STATIC_QUIZZES: QuizDef[] = [
   {
     key: 'quiz_8',
     question: 'Ci sono 5 candele accese nella cripta. Il vento ne spegne 2. Alla fine della notte quante candele restano (non consumate)?',
+    explanation: 'Le 3 candele rimaste accese si sciolgono fino a consumarsi; restano intatte solo le 2 spente dal vento.',
     options: [
-      {id: 'a', label: '2 candele (le 3 accese si sciolgono)', isCorrect: true},
+      {id: 'a', label: '2 candele', isCorrect: true},
       {id: 'b', label: '3 candele', isCorrect: false},
       {id: 'c', label: 'Nessuna candela', isCorrect: false},
     ],
@@ -594,7 +559,7 @@ function scrambleWord(word: string, state: RoomGameState): string {
   const letters = word.split('');
   for (let i = letters.length - 1; i > 0; i--) {
     state.rngStep += 1;
-    const j = Math.floor((((state.seed + state.rngStep * 997) % 1000) / 1000) * (i + 1));
+    const j = Math.floor(((Math.abs(state.seed + state.rngStep * 997) % 1000) / 1000) * (i + 1));
     const tmp = letters[i];
     letters[i] = letters[j];
     letters[j] = tmp;
@@ -618,11 +583,12 @@ function buildLiveChronicleQuiz(state: RoomGameState): QuizDef | null {
     ];
     // Deterministic shuffle
     state.rngStep += 1;
-    const shift = (state.seed + state.rngStep) % 3;
+    const shift = Math.abs(state.seed + state.rngStep) % 3;
     const rotated = [...opts.slice(shift), ...opts.slice(0, shift)];
     return {
       key: `live_fallen_${lastFallen.id}`,
       question: 'Controllo di lucidità del Game Master: quale di questi ospiti ha già lasciato la partita?',
+      explanation: `${lastFallen.name} è l’unico tra i tre ad essere già stato eliminato.`,
       options: rotated,
     };
   }
@@ -630,16 +596,18 @@ function buildLiveChronicleQuiz(state: RoomGameState): QuizDef | null {
   // Option B: Current number of living players at the table
   if (state.round >= 2) {
     const n = alive.length;
+    const [decoy1, decoy2] = n <= 2 ? [n + 1, n + 2] : [n + 2, n - 1];
     const opts = [
       {id: 'opt_a', label: `${n} giocatori`, isCorrect: true},
-      {id: 'opt_b', label: `${n + 2} giocatori`, isCorrect: false},
-      {id: 'opt_c', label: `${Math.max(2, n - 1)} giocatori`, isCorrect: false},
+      {id: 'opt_b', label: `${decoy1} giocatori`, isCorrect: false},
+      {id: 'opt_c', label: `${decoy2} giocatori`, isCorrect: false},
     ];
     state.rngStep += 1;
-    const shift = (state.seed + state.rngStep) % 3;
+    const shift = Math.abs(state.seed + state.rngStep) % 3;
     return {
       key: `live_alive_${state.round}`,
       question: 'Verifica dell’Archivio: quanti ospiti ancora in gara siedono oggi alla Tavola Rotonda?',
+      explanation: `Al momento sono ancora in gara esattamente ${n} giocatori.`,
       options: [...opts.slice(shift), ...opts.slice(0, shift)],
     };
   }
@@ -774,6 +742,7 @@ export function generateProceduralChallenge(state: RoomGameState): MiniGameChall
       timeLimitSec: 40,
       riddleRule: riddle.rule,
       riddleStatements: riddle.statements,
+      explanation: riddle.explanation,
     };
   }
 
@@ -796,6 +765,7 @@ export function generateProceduralChallenge(state: RoomGameState): MiniGameChall
       timeLimitSec: 30,
       quizQuestion: quiz.question,
       quizOptions: quiz.options,
+      explanation: quiz.explanation,
     };
   }
 
@@ -811,6 +781,7 @@ export function generateProceduralChallenge(state: RoomGameState): MiniGameChall
     timeLimitSec: 35,
     scaleQuestion: scale.question,
     scaleOptions: scale.options,
+    explanation: scale.explanation,
   };
 }
 

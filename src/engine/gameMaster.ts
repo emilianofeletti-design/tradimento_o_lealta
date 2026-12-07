@@ -924,6 +924,7 @@ function enterMiniGamePhase(state: RoomGameState) {
   state.phase = 'MINI_GAME';
   state.activeChallenge = generateProceduralChallenge(state);
   state.challengeSubmissions = {};
+  state.readyConfirmations = {};
   setPhaseTimer(state, 1);
 
   // Auto-submit deterministic challenge outcome for all living bots
@@ -934,6 +935,7 @@ function enterMiniGamePhase(state: RoomGameState) {
       won,
       answer: won ? (state.activeChallenge.cipherSolution || 'CORRETTO') : 'ERRATO',
     };
+    state.readyConfirmations[bot.id] = true;
   }
 
   addChronicle(
@@ -1517,11 +1519,19 @@ export function submitPlayerAction(
       break;
     }
     case 'MINI_GAME': {
-      if (action.type === 'CONFIRM_READY' || action.type === 'MINI_GAME_SUBMIT') {
-        const won = action.type === 'MINI_GAME_SUBMIT' ? Boolean(action.won) : true;
-        const answer = action.type === 'MINI_GAME_SUBMIT' ? (action.answer || '') : '';
-        state.challengeSubmissions[playerId] = {won, answer};
-        if (allAliveHumansConfirmed(state, state.challengeSubmissions)) {
+      if (action.type === 'MINI_GAME_SUBMIT') {
+        if (!state.challengeSubmissions[playerId]) {
+          state.challengeSubmissions[playerId] = {
+            won: Boolean(action.won),
+            answer: action.answer || '',
+          };
+        }
+      } else if (action.type === 'CONFIRM_READY') {
+        if (!state.challengeSubmissions[playerId]) {
+          state.challengeSubmissions[playerId] = {won: false, answer: 'SALTATO'};
+        }
+        state.readyConfirmations[playerId] = true;
+        if (allAliveHumansConfirmed(state, state.readyConfirmations)) {
           resolveMiniGamePhase(state);
         }
       }
@@ -1898,11 +1908,13 @@ export function projectStateForPlayer(state: RoomGameState, viewerId: string): C
         myCurrentAction = state.missionActions[viewerId] ?? null;
         break;
       case 'MINI_GAME':
-        myCurrentAction = state.challengeSubmissions[viewerId]
-          ? state.challengeSubmissions[viewerId].won
-            ? 'WON'
-            : 'FAILED'
-          : null;
+        myCurrentAction = state.readyConfirmations[viewerId]
+          ? 'READY'
+          : state.challengeSubmissions[viewerId]
+            ? state.challengeSubmissions[viewerId].won
+              ? 'WON'
+              : 'FAILED'
+            : null;
         break;
       case 'BANISHMENT_VOTE':
         myCurrentAction = state.banishmentVotes[viewerId] ?? null;
