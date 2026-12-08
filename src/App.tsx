@@ -98,6 +98,7 @@ export default function App() {
             playerAvatarId={playerAvatarId}
             onChangeAvatar={setPlayerAvatarId}
             hasSavedSolo={hasSavedSolo}
+            isConnecting={wsStatus === 'CONNECTING'}
             error={error}
             onClearError={clearError}
             onCreateMultiplayer={createMultiplayerRoom}

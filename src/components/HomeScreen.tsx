@@ -5,6 +5,7 @@ import {
   BellOff,
   Bot,
   KeyRound,
+  Loader2,
   RotateCcw,
   Shield,
   Users,
@@ -23,6 +24,7 @@ interface HomeScreenProps {
   playerAvatarId: string;
   onChangeAvatar: (avatarId: string) => void;
   hasSavedSolo: boolean;
+  isConnecting?: boolean;
   error: string | null;
   onClearError: () => void;
   onCreateMultiplayer: (name: string) => void;
@@ -45,6 +47,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   playerAvatarId,
   onChangeAvatar,
   hasSavedSolo,
+  isConnecting = false,
   error,
   onClearError,
   onCreateMultiplayer,
@@ -267,27 +270,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer"
+                    disabled={isConnecting && activeMode !== 'SOLO'}
+                    className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-70 disabled:cursor-wait"
                   >
-                    {activeMode === 'CREATE' && (
+                    {isConnecting && activeMode !== 'SOLO' ? (
                       <>
-                        <Users className="w-4 h-4" />
-                        <span>Crea Stanza Virtuale</span>
-                        <ArrowRight className="w-4 h-4" />
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Connessione al server...</span>
                       </>
-                    )}
-                    {activeMode === 'JOIN' && (
+                    ) : (
                       <>
-                        <KeyRound className="w-4 h-4" />
-                        <span>Entra nella Stanza</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </>
-                    )}
-                    {activeMode === 'SOLO' && (
-                      <>
-                        <Bot className="w-4 h-4" />
-                        <span>Avvia Lobby Offline con PNG</span>
-                        <ArrowRight className="w-4 h-4" />
+                        {activeMode === 'CREATE' && (
+                          <>
+                            <Users className="w-4 h-4" />
+                            <span>Crea Stanza Virtuale</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                        {activeMode === 'JOIN' && (
+                          <>
+                            <KeyRound className="w-4 h-4" />
+                            <span>Entra nella Stanza</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                        {activeMode === 'SOLO' && (
+                          <>
+                            <Bot className="w-4 h-4" />
+                            <span>Avvia Lobby Offline con PNG</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
                       </>
                     )}
                   </button>

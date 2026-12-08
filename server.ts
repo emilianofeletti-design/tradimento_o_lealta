@@ -36,9 +36,16 @@ interface ClientSocket {
   playerId: string | null;
 }
 
+interface SseClient {
+  res: express.Response;
+  playerId: string;
+}
+
 interface RoomRecord {
   state: RoomGameState;
   clients: Set<ClientSocket>;
+  sseClients: Set<SseClient>;
+  pendingPushes: Map<string, Array<{title: string; body: string}>>;
   createdAt: number;
 }
 
@@ -93,10 +100,22 @@ function safeSend(ws: WebSocket, payload: unknown) {
   }
 }
 
+function safeSseSend(res: express.Response, payload: unknown): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function broadcastRoomState(
   room: RoomRecord,
   pushNotification?: {title: string; body: string; onlyPlayerId?: string}
 ) {
+  const deliveredPushTo = new Set<string>();
+
   for (const client of room.clients) {
     if (!client.playerId) continue;
     const view = projectStateForPlayer(room.state, client.playerId);
@@ -109,8 +128,202 @@ function broadcastRoomState(
         type: 'TURN_PUSH',
         payload: {title: pushNotification.title, body: pushNotification.body},
       });
+      deliveredPushTo.add(client.playerId);
     }
   }
+
+  for (const sse of Array.from(room.sseClients)) {
+    const view = projectStateForPlayer(room.state, sse.playerId);
+    if (!safeSseSend(sse.res, {type: 'STATE_SYNC', payload: view})) {
+      room.sseClients.delete(sse);
+      continue;
+    }
+    if (
+      pushNotification &&
+      (!pushNotification.onlyPlayerId || pushNotification.onlyPlayerId === sse.playerId)
+    ) {
+      if (
+        safeSseSend(sse.res, {
+          type: 'TURN_PUSH',
+          payload: {title: pushNotification.title, body: pushNotification.body},
+        })
+      ) {
+        deliveredPushTo.add(sse.playerId);
+      }
+    }
+  }
+
+  // Queue push notifications for HTTP polling clients that do not currently have a WS/SSE stream open
+  if (pushNotification) {
+    for (const p of room.state.players) {
+      if (p.isBot || p.hasLeft) continue;
+      if (pushNotification.onlyPlayerId && pushNotification.onlyPlayerId !== p.id) continue;
+      if (deliveredPushTo.has(p.id)) continue;
+      const queue = room.pendingPushes.get(p.id) ?? [];
+      queue.push({title: pushNotification.title, body: pushNotification.body});
+      if (queue.length > 6) queue.shift();
+      room.pendingPushes.set(p.id, queue);
+    }
+  }
+}
+
+function createRoomRecord(params: {
+  playerId: string;
+  playerName: string;
+  avatarId?: string;
+  tactics?: MatchTactics;
+}): {roomCode: string; room: RoomRecord} {
+  const roomCode = getUniqueCode();
+  const state = createInitialRoomState({
+    roomCode,
+    mode: 'MULTIPLAYER',
+    hostId: params.playerId,
+    hostName: params.playerName,
+    hostAvatarId: params.avatarId,
+    tactics: params.tactics,
+  });
+  const room: RoomRecord = {
+    state,
+    clients: new Set(),
+    sseClients: new Set(),
+    pendingPushes: new Map(),
+    createdAt: Date.now(),
+  };
+  rooms.set(roomCode, room);
+  return {roomCode, room};
+}
+
+function executeRoomCommand(
+  room: RoomRecord,
+  roomCode: string,
+  playerId: string,
+  msg: Record<string, unknown>
+): {ok: boolean; error?: string; left?: boolean} {
+  const type = String(msg.type || '');
+  const actor = room.state.players.find((p) => p.id === playerId);
+  if (!actor) return {ok: false, error: 'Giocatore non presente nella stanza.'};
+
+  actor.connected = true;
+
+  if (type === 'UPDATE_AVATAR') {
+    const avatarId = typeof msg.avatarId === 'string' ? msg.avatarId.trim() : '';
+    if (avatarId === 'RESHUFFLE_BOTS' && !actor.isHost) return {ok: true};
+    updatePlayerAvatar(room.state, playerId, avatarId);
+    broadcastRoomState(room);
+    return {ok: true};
+  }
+
+  if (type === 'UPDATE_TACTICS') {
+    if (!actor.isHost) return {ok: true};
+    updateRoomTactics(room.state, (msg.tactics || {}) as Partial<MatchTactics>);
+    broadcastRoomState(room);
+    return {ok: true};
+  }
+
+  if (type === 'START_MATCH') {
+    if (!actor.isHost) return {ok: false, error: 'Solo l’host può avviare la partita.'};
+    const startRes = startMatch(room.state);
+    if (!startRes.ok) {
+      return {ok: false, error: startRes.error || 'Impossibile avviare.'};
+    }
+    broadcastRoomState(room, PHASE_NOTIFICATION_COPY.ROLE_REVEAL);
+    return {ok: true};
+  }
+
+  if (type === 'RESTART_TO_LOBBY') {
+    if (!actor.isHost) return {ok: true};
+    resetRoomToLobby(room.state);
+    broadcastRoomState(room);
+    return {ok: true};
+  }
+
+  if (type === 'PLAYER_ACTION') {
+    const action = msg.action as
+      | {type: 'CONFIRM_READY'}
+      | {type: 'MISSION_STANCE'; stance: MissionStance}
+      | {type: 'MINI_GAME_SUBMIT'; won: boolean; answer?: string}
+      | {type: 'BANISHMENT_VOTE'; targetId: string}
+      | {type: 'NIGHT_ACTION'; targetId: string; mode?: 'MURDER' | 'RECRUIT'}
+      | {type: 'FIRE_CHOICE'; choice: FireChoice}
+      | {type: 'FORCE_ADVANCE'};
+
+    const result = submitPlayerAction(room.state, playerId, action);
+    const notif =
+      result.advanced && result.phaseChangedTo
+        ? PHASE_NOTIFICATION_COPY[result.phaseChangedTo]
+        : undefined;
+    broadcastRoomState(room, notif);
+    return {ok: true};
+  }
+
+  if (type === 'SEND_WHISPER') {
+    const receiverId = String(msg.receiverId || '').trim();
+    const text = String(msg.text || '').trim();
+    const res = handleWhisperSubmission(room.state, playerId, receiverId, text);
+    if (res) {
+      for (const ev of res.eavesdrops) {
+        broadcastRoomState(room, {
+          title: 'Hai origliato un sussurro!',
+          body: `Hai colto un frammento tra ${ev.speakerName} e ${ev.listenerName}.`,
+          onlyPlayerId: ev.interceptedBy,
+        });
+      }
+      broadcastRoomState(room);
+    }
+    return {ok: true};
+  }
+
+  if (type === 'CHAT_MESSAGE') {
+    const text = String(msg.text || '');
+    const channel = msg.channel === 'TRAITORS' ? 'TRAITORS' : 'PUBLIC';
+    const tactical = msg.tactical as {intent: TacticalIntent; targetId: string} | undefined;
+
+    const created = handleChatSubmission(room.state, playerId, text, channel, tactical);
+    if (created) {
+      const targetNotif =
+        tactical?.intent === 'ACCUSE'
+          ? {
+              title: 'Sei stato accusato!',
+              body: `${actor.name} ha lanciato un'accusa contro di te alla Tavola Rotonda.`,
+              onlyPlayerId: tactical.targetId,
+            }
+          : undefined;
+      broadcastRoomState(room, targetNotif);
+    }
+    return {ok: true};
+  }
+
+  if (type === 'LEAVE_ROOM') {
+    const leaveRes = leaveRoomPlayer(room.state, playerId);
+    for (const sse of Array.from(room.sseClients)) {
+      if (sse.playerId === playerId) {
+        room.sseClients.delete(sse);
+        try {
+          sse.res.end();
+        } catch {
+          // Ignore already closed stream
+        }
+      }
+    }
+    room.pendingPushes.delete(playerId);
+
+    if (
+      room.clients.size === 0 &&
+      room.sseClients.size === 0 &&
+      room.state.players.every((p) => p.isBot || p.hasLeft)
+    ) {
+      rooms.delete(roomCode);
+    } else {
+      const notif =
+        leaveRes.advanced && leaveRes.phaseChangedTo
+          ? PHASE_NOTIFICATION_COPY[leaveRes.phaseChangedTo]
+          : undefined;
+      broadcastRoomState(room, notif);
+    }
+    return {ok: true, left: true};
+  }
+
+  return {ok: false, error: 'Comando non riconosciuto.'};
 }
 
 function getUniqueCode(): string {
@@ -166,8 +379,177 @@ async function startServer() {
       exists: true,
       roomCode: code,
       phase: room.state.phase,
-      playerCount: room.state.players.filter((p) => !p.isBot).length,
+      playerCount: room.state.players.filter((p) => !p.isBot && !p.hasLeft).length,
       totalSeats: room.state.players.length,
+    });
+  });
+
+  // Authoritative HTTP + SSE Multiplayer Transport (automatic fallback when WebSockets are blocked by proxies/networks)
+  app.post('/api/mp/create', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const playerId = String(body.playerId || '').trim();
+    const playerName = String(body.playerName || 'Host').trim();
+    const avatarId = typeof body.avatarId === 'string' ? body.avatarId.trim() : undefined;
+    const tactics = body.tactics as MatchTactics | undefined;
+    if (!playerId) {
+      res.status(400).json({ok: false, error: 'Identificativo giocatore mancante.'});
+      return;
+    }
+    const {roomCode, room} = createRoomRecord({playerId, playerName, avatarId, tactics});
+    res.status(201).json({
+      ok: true,
+      roomCode,
+      view: projectStateForPlayer(room.state, playerId),
+    });
+  });
+
+  app.post('/api/mp/join', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const roomCode = String(body.roomCode || '').toUpperCase().trim();
+    const playerId = String(body.playerId || '').trim();
+    const playerName = String(body.playerName || 'Giocatore').trim();
+    const avatarId = typeof body.avatarId === 'string' ? body.avatarId.trim() : undefined;
+
+    if (!playerId || !roomCode) {
+      res.status(400).json({ok: false, error: 'Codice stanza o identificativo mancante.'});
+      return;
+    }
+
+    const room = rooms.get(roomCode);
+    if (!room) {
+      res.status(404).json({
+        ok: false,
+        error: `Stanza ${roomCode} non trovata. Verifica il codice condiviso.`,
+      });
+      return;
+    }
+
+    const joinRes = addHumanPlayer(room.state, playerId, playerName, avatarId);
+    if (!joinRes.ok) {
+      res.status(403).json({ok: false, error: joinRes.error || 'Accesso negato.'});
+      return;
+    }
+
+    broadcastRoomState(room);
+    res.json({
+      ok: true,
+      roomCode,
+      view: projectStateForPlayer(room.state, playerId),
+    });
+  });
+
+  app.post('/api/mp/command', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const roomCode = String(body.roomCode || '').toUpperCase().trim();
+    const playerId = String(body.playerId || '').trim();
+    const room = rooms.get(roomCode);
+    if (!room) {
+      res.status(404).json({ok: false, error: 'La stanza non esiste più.'});
+      return;
+    }
+
+    const result = executeRoomCommand(room, roomCode, playerId, body);
+    if (!result.ok) {
+      res.status(400).json({ok: false, error: result.error || 'Operazione non riuscita.'});
+      return;
+    }
+    if (result.left) {
+      res.json({ok: true, left: true});
+      return;
+    }
+
+    const pushes = room.pendingPushes.get(playerId) ?? [];
+    room.pendingPushes.delete(playerId);
+    res.json({
+      ok: true,
+      view: projectStateForPlayer(room.state, playerId),
+      pushes,
+    });
+  });
+
+  app.get('/api/mp/state/:code/:playerId', (req, res) => {
+    const code = String(req.params.code || '').toUpperCase().trim();
+    const playerId = String(req.params.playerId || '').trim();
+    const room = rooms.get(code);
+    if (!room) {
+      res.status(404).json({ok: false, error: 'La stanza non esiste più.'});
+      return;
+    }
+    const player = room.state.players.find((p) => p.id === playerId);
+    if (!player) {
+      res.status(404).json({ok: false, error: 'Giocatore non trovato nella stanza.'});
+      return;
+    }
+    player.connected = true;
+    const pushes = room.pendingPushes.get(playerId) ?? [];
+    room.pendingPushes.delete(playerId);
+    res.json({
+      ok: true,
+      view: projectStateForPlayer(room.state, playerId),
+      pushes,
+    });
+  });
+
+  app.get('/api/mp/stream/:code/:playerId', (req, res) => {
+    const code = String(req.params.code || '').toUpperCase().trim();
+    const playerId = String(req.params.playerId || '').trim();
+    const room = rooms.get(code);
+    if (!room) {
+      res.status(404).json({ok: false, error: 'La stanza non esiste più.'});
+      return;
+    }
+    const player = room.state.players.find((p) => p.id === playerId);
+    if (!player) {
+      res.status(404).json({ok: false, error: 'Giocatore non trovato nella stanza.'});
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    // Replace any stale SSE stream for the same playerId
+    for (const existing of Array.from(room.sseClients)) {
+      if (existing.playerId === playerId) {
+        room.sseClients.delete(existing);
+        try {
+          existing.res.end();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    const sseClient: SseClient = {res, playerId};
+    room.sseClients.add(sseClient);
+    player.connected = true;
+
+    safeSseSend(res, {type: 'STATE_SYNC', payload: projectStateForPlayer(room.state, playerId)});
+    const queued = room.pendingPushes.get(playerId) ?? [];
+    room.pendingPushes.delete(playerId);
+    for (const push of queued) {
+      safeSseSend(res, {type: 'TURN_PUSH', payload: push});
+    }
+
+    const keepAlive = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        clearInterval(keepAlive);
+        room.sseClients.delete(sseClient);
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        room.sseClients.delete(sseClient);
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      room.sseClients.delete(sseClient);
     });
   });
 
@@ -259,7 +641,7 @@ async function startServer() {
     } catch {
       pathname = (req.url || '').split('?')[0];
     }
-    if (pathname === '/ws') {
+    if (pathname === '/ws' || pathname.endsWith('/ws')) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
@@ -294,17 +676,8 @@ async function startServer() {
           safeSend(ws, {type: 'ERROR', payload: {message: 'Identificativo giocatore mancante.'}});
           return;
         }
-        const roomCode = getUniqueCode();
-        const state = createInitialRoomState({
-          roomCode,
-          mode: 'MULTIPLAYER',
-          hostId: playerId,
-          hostName: playerName,
-          hostAvatarId: avatarId,
-          tactics,
-        });
-        const room: RoomRecord = {state, clients: new Set([client]), createdAt: Date.now()};
-        rooms.set(roomCode, room);
+        const {roomCode, room} = createRoomRecord({playerId, playerName, avatarId, tactics});
+        room.clients.add(client);
         client.roomCode = roomCode;
         client.playerId = playerId;
         broadcastRoomState(room);
@@ -356,116 +729,19 @@ async function startServer() {
         return;
       }
 
-      const actor = room.state.players.find((p) => p.id === client.playerId);
-      if (!actor) return;
-
-      if (type === 'UPDATE_AVATAR') {
-        const avatarId = typeof msg.avatarId === 'string' ? msg.avatarId.trim() : '';
-        if (avatarId === 'RESHUFFLE_BOTS' && !actor.isHost) return;
-        updatePlayerAvatar(room.state, client.playerId, avatarId);
-        broadcastRoomState(room);
-        return;
-      }
-
-      if (type === 'UPDATE_TACTICS') {
-        if (!actor.isHost) return;
-        updateRoomTactics(room.state, (msg.tactics || {}) as Partial<MatchTactics>);
-        broadcastRoomState(room);
-        return;
-      }
-
-      if (type === 'START_MATCH') {
-        if (!actor.isHost) return;
-        const startRes = startMatch(room.state);
-        if (!startRes.ok) {
-          safeSend(ws, {type: 'ERROR', payload: {message: startRes.error || 'Impossibile avviare.'}});
-          return;
-        }
-        broadcastRoomState(room, PHASE_NOTIFICATION_COPY.ROLE_REVEAL);
-        return;
-      }
-
-      if (type === 'RESTART_TO_LOBBY') {
-        if (!actor.isHost) return;
-        resetRoomToLobby(room.state);
-        broadcastRoomState(room);
-        return;
-      }
-
-      if (type === 'PLAYER_ACTION') {
-        const action = msg.action as
-          | {type: 'CONFIRM_READY'}
-          | {type: 'MISSION_STANCE'; stance: MissionStance}
-          | {type: 'MINI_GAME_SUBMIT'; won: boolean; answer?: string}
-          | {type: 'BANISHMENT_VOTE'; targetId: string}
-          | {type: 'NIGHT_ACTION'; targetId: string; mode?: 'MURDER' | 'RECRUIT'}
-          | {type: 'FIRE_CHOICE'; choice: FireChoice}
-          | {type: 'FORCE_ADVANCE'};
-
-        const result = submitPlayerAction(room.state, client.playerId, action);
-        const notif =
-          result.advanced && result.phaseChangedTo
-            ? PHASE_NOTIFICATION_COPY[result.phaseChangedTo]
-            : undefined;
-        broadcastRoomState(room, notif);
-        return;
-      }
-
-      if (type === 'SEND_WHISPER') {
-        const receiverId = String(msg.receiverId || '').trim();
-        const text = String(msg.text || '').trim();
-        const res = handleWhisperSubmission(room.state, client.playerId, receiverId, text);
-        if (res) {
-          for (const ev of res.eavesdrops) {
-            broadcastRoomState(room, {
-              title: 'Hai origliato un sussurro!',
-              body: `Hai colto un frammento tra ${ev.speakerName} e ${ev.listenerName}.`,
-              onlyPlayerId: ev.interceptedBy,
-            });
-          }
-          broadcastRoomState(room);
-        }
-        return;
-      }
-
-      if (type === 'CHAT_MESSAGE') {
-        const text = String(msg.text || '');
-        const channel = msg.channel === 'TRAITORS' ? 'TRAITORS' : 'PUBLIC';
-        const tactical = msg.tactical as {intent: TacticalIntent; targetId: string} | undefined;
-
-        const created = handleChatSubmission(room.state, client.playerId, text, channel, tactical);
-        if (created) {
-          const targetNotif =
-            tactical?.intent === 'ACCUSE'
-              ? {
-                  title: 'Sei stato accusato!',
-                  body: `${actor.name} ha lanciato un'accusa contro di te alla Tavola Rotonda.`,
-                  onlyPlayerId: tactical.targetId,
-                }
-              : undefined;
-          broadcastRoomState(room, targetNotif);
-        }
-        return;
-      }
-
       if (type === 'LEAVE_ROOM') {
-        const leaveRes = leaveRoomPlayer(room.state, client.playerId);
         const roomCode = client.roomCode;
+        const playerId = client.playerId;
         room.clients.delete(client);
         client.roomCode = null;
         client.playerId = null;
-        if (
-          room.clients.size === 0 &&
-          room.state.players.every((p) => p.isBot || p.hasLeft)
-        ) {
-          rooms.delete(roomCode);
-        } else {
-          const notif =
-            leaveRes.advanced && leaveRes.phaseChangedTo
-              ? PHASE_NOTIFICATION_COPY[leaveRes.phaseChangedTo]
-              : undefined;
-          broadcastRoomState(room, notif);
-        }
+        executeRoomCommand(room, roomCode, playerId, msg);
+        return;
+      }
+
+      const cmdRes = executeRoomCommand(room, client.roomCode, client.playerId, msg);
+      if (!cmdRes.ok && cmdRes.error) {
+        safeSend(ws, {type: 'ERROR', payload: {message: cmdRes.error}});
       }
     });
 
@@ -474,8 +750,11 @@ async function startServer() {
         const room = rooms.get(client.roomCode);
         if (room) {
           room.clients.delete(client);
+          const stillConnected =
+            Array.from(room.clients).some((c) => c.playerId === client.playerId) ||
+            Array.from(room.sseClients).some((s) => s.playerId === client.playerId);
           const p = room.state.players.find((pl) => pl.id === client.playerId);
-          if (p) {
+          if (p && !stillConnected) {
             p.connected = false;
             room.state.updatedAt = Date.now();
             broadcastRoomState(room);
@@ -502,11 +781,19 @@ async function startServer() {
         }
       }
       // Clean up abandoned rooms older than 6 hours with zero connected clients
-      if (room.clients.size === 0 && now - room.state.updatedAt > 6 * 60 * 60 * 1000) {
+      if (
+        room.clients.size === 0 &&
+        room.sseClients.size === 0 &&
+        now - room.state.updatedAt > 6 * 60 * 60 * 1000
+      ) {
         rooms.delete(code);
       }
     }
   }, 2000);
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ok: false, error: 'Endpoint API non trovato.'});
+  });
 
   app.use('/src/assets', express.static(path.resolve(__dirname, 'src/assets')));
 
@@ -515,7 +802,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: {server},
+        hmr: process.env.DISABLE_HMR === 'true' ? false : {server},
       },
       appType: 'spa',
     });
