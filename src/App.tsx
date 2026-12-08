@@ -38,6 +38,10 @@ export default function App() {
     error,
     clearError,
     hasSavedSolo,
+    cloudUser,
+    hasLocalBackend,
+    signInCloud,
+    signOutCloud,
     createMultiplayerRoom,
     joinMultiplayerRoom,
     startSoloOfflineLobby,
@@ -99,6 +103,10 @@ export default function App() {
             onChangeAvatar={setPlayerAvatarId}
             hasSavedSolo={hasSavedSolo}
             isConnecting={wsStatus === 'CONNECTING'}
+            cloudUser={cloudUser}
+            needsCloudSignIn={hasLocalBackend === false && !cloudUser}
+            onSignInCloud={signInCloud}
+            onSignOutCloud={signOutCloud}
             error={error}
             onClearError={clearError}
             onCreateMultiplayer={createMultiplayerRoom}

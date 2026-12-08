@@ -1,11 +1,14 @@
 import React, {useState} from 'react';
+import type {User} from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
   BellOff,
   Bot,
+  Cloud,
   KeyRound,
   Loader2,
+  LogOut,
   RotateCcw,
   Shield,
   Users,
@@ -25,6 +28,10 @@ interface HomeScreenProps {
   onChangeAvatar: (avatarId: string) => void;
   hasSavedSolo: boolean;
   isConnecting?: boolean;
+  cloudUser?: User | null;
+  needsCloudSignIn?: boolean;
+  onSignInCloud?: () => Promise<unknown>;
+  onSignOutCloud?: () => Promise<unknown>;
   error: string | null;
   onClearError: () => void;
   onCreateMultiplayer: (name: string) => void;
@@ -48,6 +55,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onChangeAvatar,
   hasSavedSolo,
   isConnecting = false,
+  cloudUser = null,
+  needsCloudSignIn = false,
+  onSignInCloud,
+  onSignOutCloud,
   error,
   onClearError,
   onCreateMultiplayer,
@@ -259,6 +270,51 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </div>
                   )}
 
+                  {activeMode !== 'SOLO' && (
+                    <div className="rounded-xl border border-white/8 bg-[#0E1012]/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      {cloudUser ? (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Cloud className="w-3.5 h-3.5 text-[#4DA37A] shrink-0" />
+                            <span className="text-[#C4C7CE] truncate">
+                              Cloud attivo · {cloudUser.displayName || cloudUser.email}
+                            </span>
+                          </div>
+                          {onSignOutCloud && (
+                            <button
+                              type="button"
+                              onClick={() => void onSignOutCloud()}
+                              className="text-[#8E949E] hover:text-white inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>Esci</span>
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Cloud className="w-3.5 h-3.5 text-[#C9A45C] shrink-0" />
+                            <span className="text-[#A2A7B0] truncate">
+                              {needsCloudSignIn
+                                ? 'Multiplayer Cloud (GitHub Pages): accedi con Google'
+                                : 'Stanze Cloud disponibili per giocare anche da GitHub'}
+                            </span>
+                          </div>
+                          {onSignInCloud && (
+                            <button
+                              type="button"
+                              onClick={() => void onSignInCloud()}
+                              className="text-[#E9D39D] hover:text-white font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Accedi
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {error && (
                     <div
                       role="alert"
@@ -283,14 +339,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         {activeMode === 'CREATE' && (
                           <>
                             <Users className="w-4 h-4" />
-                            <span>Crea Stanza Virtuale</span>
+                            <span>
+                              {needsCloudSignIn
+                                ? 'Accedi con Google e Crea Stanza'
+                                : 'Crea Stanza Virtuale'}
+                            </span>
                             <ArrowRight className="w-4 h-4" />
                           </>
                         )}
                         {activeMode === 'JOIN' && (
                           <>
                             <KeyRound className="w-4 h-4" />
-                            <span>Entra nella Stanza</span>
+                            <span>
+                              {needsCloudSignIn
+                                ? 'Accedi con Google ed Entra'
+                                : 'Entra nella Stanza'}
+                            </span>
                             <ArrowRight className="w-4 h-4" />
                           </>
                         )}
