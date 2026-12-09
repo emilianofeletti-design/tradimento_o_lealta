@@ -26,6 +26,7 @@ import type {
 import {
   FIREBASE_PROJECT_ID,
   auth,
+  isCloudConfigured,
   signInWithGooglePopup,
   signOutFirebase,
 } from '../firebase.ts';
@@ -141,6 +142,9 @@ function formatCloudAuthError(err: unknown): string {
   if (msg.toLowerCase().includes('quota exceeded')) {
     return 'Limite giornaliero gratuito del database cloud raggiunto. Si azzererà domani o puoi giocare subito in Modalità Singolo Offline.';
   }
+  if (msg.toLowerCase().includes('configurazione firebase cloud mancante')) {
+    return msg;
+  }
   return 'Impossibile completare l’accesso al multiplayer cloud. Riprova o usa la Modalità Singolo Offline.';
 }
 
@@ -199,6 +203,10 @@ export function useGameSession(
 
   // Track Firebase Auth state
   useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (user) => {
       setCloudUser(user);
       setAuthReady(true);
@@ -864,6 +872,14 @@ export function useGameSession(
       setError(null);
       setWsStatus('CONNECTING');
 
+      if (!isCloudConfigured || !auth) {
+        setWsStatus('IDLE');
+        setError(
+          'Configurazione Firebase Cloud mancante in questa build: imposta i GitHub Secrets VITE_FIREBASE_* nel repository oppure gioca subito in Modalità Singolo Offline.'
+        );
+        return;
+      }
+
       let activeUser = auth.currentUser;
       if (!activeUser) {
         try {
@@ -909,6 +925,14 @@ export function useGameSession(
       const gen = sessionGenRef.current;
       setError(null);
       setWsStatus('CONNECTING');
+
+      if (!isCloudConfigured || !auth) {
+        setWsStatus('IDLE');
+        setError(
+          'Configurazione Firebase Cloud mancante in questa build: imposta i GitHub Secrets VITE_FIREBASE_* nel repository oppure gioca subito in Modalità Singolo Offline.'
+        );
+        return;
+      }
 
       let activeUser = auth.currentUser;
       if (!activeUser) {
@@ -961,7 +985,7 @@ export function useGameSession(
       setPlayerName(cleanName);
       soloStateRef.current = null;
 
-      if (auth.currentUser || hasLocalBackend === false) {
+      if (auth?.currentUser || hasLocalBackend === false) {
         void startCloudCreate(cleanName, tactics);
         return;
       }
@@ -989,7 +1013,7 @@ export function useGameSession(
       setPlayerName(cleanName);
       soloStateRef.current = null;
 
-      if (auth.currentUser || hasLocalBackend === false) {
+      if (auth?.currentUser || hasLocalBackend === false) {
         void startCloudJoin(cleanCode, cleanName);
         return;
       }

@@ -160,6 +160,9 @@ export async function createCloudRoom(params: {
   avatarId?: string;
   tactics?: MatchTactics;
 }): Promise<{roomCode: string; view: ClientGameView}> {
+  if (!db || !auth) {
+    throw new Error('Configurazione Firebase Cloud mancante.');
+  }
   const uid = auth.currentUser?.uid;
   if (!uid) {
     throw new Error('Devi accedere con Google per creare una stanza cloud.');
@@ -238,6 +241,9 @@ export async function joinCloudRoom(params: {
   playerName: string;
   avatarId?: string;
 }): Promise<{ok: true; roomCode: string; view: ClientGameView} | {ok: false; error: string}> {
+  if (!db || !auth) {
+    return {ok: false, error: 'Configurazione Firebase Cloud mancante.'};
+  }
   const uid = auth.currentUser?.uid;
   if (!uid) {
     return {ok: false, error: 'Devi accedere con Google per entrare in una stanza cloud.'};
@@ -359,6 +365,9 @@ export async function mutateCloudRoom(params: {
   error?: string;
   eavesdropNotif?: boolean;
 }> {
+  if (!db || !auth) {
+    return {ok: false, error: 'Configurazione Firebase Cloud mancante.'};
+  }
   const uid = auth.currentUser?.uid;
   if (!uid) {
     return {ok: false, error: 'Sessione cloud non attiva.'};
@@ -598,6 +607,10 @@ export function subscribeCloudRoom(
     onError: (err: unknown) => void;
   }
 ): Unsubscribe {
+  if (!db) {
+    callbacks.onClosed('Configurazione Firebase Cloud mancante.');
+    return () => {};
+  }
   const roomPath = `rooms/${roomCode}`;
   const roomRef = doc(db, 'rooms', roomCode);
 

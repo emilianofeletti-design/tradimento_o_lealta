@@ -7,4 +7,6 @@ coverage/
 .env*
 !.env.example
 data/
+firebase-applet-config.json
+firebase_applet_config.xml
 
