@@ -296,7 +296,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         <div className="flex items-center gap-2 min-w-0">
                           <Server
                             className={`w-3.5 h-3.5 shrink-0 ${
-                              hasLocalBackend === true
+                              hasLocalBackend === true ||
+                              (hasLocalBackend === false && !customServerUrl)
                                 ? 'text-[#4DA37A]'
                                 : hasLocalBackend === false
                                   ? 'text-[#C9A45C]'
@@ -305,10 +306,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           />
                           <span className="text-[#C4C7CE] truncate">
                             {hasLocalBackend === true
-                              ? 'Server stanze online pronto (0 chiavi richieste)'
-                              : hasLocalBackend === false
-                                ? 'Sito statico: nessun server attivo qui'
-                                : 'Verifica server stanze...'}
+                              ? 'Server stanze locale pronto (0 chiavi)'
+                              : hasLocalBackend === false && !customServerUrl
+                                ? 'Online gratuito attivo (Relay WebSocket · 0 chiavi)'
+                                : hasLocalBackend === false
+                                  ? 'Server personalizzato non raggiungibile'
+                                  : 'Verifica connessione stanze...'}
                           </span>
                         </div>
                         <button
@@ -325,38 +328,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         </button>
                       </div>
 
-                      {hasLocalBackend === false && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/6">
-                          <span className="text-[#A2A7B0] leading-relaxed">
-                            Per giocare gratis tra amici senza server usa Passa il Telefono.
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveMode('PASS_AND_PLAY');
-                              onClearError();
-                            }}
-                            className="text-[#E9D39D] font-medium hover:underline whitespace-nowrap cursor-pointer"
-                          >
-                            Passa a Tavolo Locale →
-                          </button>
-                        </div>
-                      )}
-
                       {showServerConfig && (
                         <div className="pt-2 border-t border-white/6 space-y-1.5">
                           <label
                             htmlFor="custom-server-input"
                             className="block text-[11px] text-[#8E949E]"
                           >
-                            Indirizzo server Node opzionale (es. http://192.168.1.50:3000)
+                            Server Node personalizzato opzionale (lascia vuoto per il relay gratuito automatico)
                           </label>
                           <input
                             id="custom-server-input"
                             type="url"
                             value={customServerUrl}
                             onChange={(e) => onChangeServerUrl(e.target.value)}
-                            placeholder="Vuoto = server corrente"
+                            placeholder="Vuoto = Relay gratuito automatico"
                             className="w-full min-h-[38px] rounded-lg border border-white/12 bg-[#14171B] px-3 text-xs text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C]"
                           />
                         </div>

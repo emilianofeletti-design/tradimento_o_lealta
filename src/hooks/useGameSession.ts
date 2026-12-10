@@ -25,6 +25,11 @@ import type {
   RoomGameState,
   TacticalIntent,
 } from '../engine/types.ts';
+import {
+  joinRelayGuestRoom,
+  startRelayHostRoom,
+  type RelaySessionHandle,
+} from '../services/relayMultiplayer.ts';
 
 const PLAYER_ID_KEY = 'traditori_player_id';
 const PLAYER_NAME_KEY = 'traditori_player_name';
@@ -139,6 +144,18 @@ function buildHealthUrl(customServerUrl: string): string {
   return new URL('./api/health', window.location.href).toString();
 }
 
+function isStaticHostingHostname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.github.io') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.vercel.app') ||
+    window.location.protocol === 'file:'
+  );
+}
+
 export interface HandoffTarget {
   playerId: string;
   playerName: string;
@@ -184,9 +201,10 @@ export function useGameSession(
 
   const soloStateRef = useRef<RoomGameState | null>(null);
   const activeLocalPlayerIdRef = useRef<string>(playerId);
-  const transportRef = useRef<'NONE' | 'WS' | 'HTTP'>('NONE');
+  const transportRef = useRef<'NONE' | 'WS' | 'HTTP' | 'RELAY'>('NONE');
   const wsRef = useRef<WebSocket | null>(null);
   const sseRef = useRef<EventSource | null>(null);
+  const relayRef = useRef<RelaySessionHandle | null>(null);
   const activeRoomRef = useRef<{roomCode: string; name: string} | null>(null);
   const hasSyncedRoomRef = useRef<boolean>(false);
   const sessionGenRef = useRef<number>(0);
@@ -214,9 +232,14 @@ export function useGameSession(
     }
   }, []);
 
-  // Quietly detect whether an Express/Node server is available (true on server.ts, false on GitHub Pages)
+  // Quietly detect whether an Express/Node server is available (skip HTTP probe on known static hosts like github.io)
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!customServerUrl && isStaticHostingHostname()) {
+      setHasLocalBackend(false);
+      return;
+    }
+
     let cancelled = false;
     setHasLocalBackend(null);
     const controller = new AbortController();
@@ -360,6 +383,14 @@ export function useGameSession(
       }
       sseRef.current = null;
     }
+    if (relayRef.current) {
+      try {
+        relayRef.current.close();
+      } catch {
+        // Ignore close error
+      }
+      relayRef.current = null;
+    }
     transportRef.current = 'NONE';
     activeRoomRef.current = null;
     hasSyncedRoomRef.current = false;
@@ -496,9 +527,48 @@ export function useGameSession(
         const contentType = res.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
           setHasLocalBackend(false);
+          if (!customServerUrl) {
+            closeSocket();
+            transportRef.current = 'RELAY';
+            if (mode === 'CREATE_ROOM') {
+              const cleanName = String(payload.playerName || playerName || 'Capitano');
+              relayRef.current = startRelayHostRoom({
+                playerId,
+                playerName: cleanName,
+                avatarId: playerAvatarId,
+                tactics: payload.tactics as MatchTactics | undefined,
+                onViewSync: (synced) => {
+                  setError(null);
+                  setView(synced);
+                  activeRoomRef.current = {roomCode: synced.roomCode, name: cleanName};
+                },
+                onPushNotify: (title, body) => onPushNotify(title, body, 'gold'),
+                onStatus: setWsStatus,
+                onError: (msg) => setError(msg),
+              });
+            } else {
+              const cleanCode = String(payload.roomCode || '');
+              const cleanName = String(payload.playerName || playerName || 'Ospite');
+              activeRoomRef.current = {roomCode: cleanCode, name: cleanName};
+              relayRef.current = joinRelayGuestRoom({
+                roomCode: cleanCode,
+                playerId,
+                playerName: cleanName,
+                avatarId: playerAvatarId,
+                onViewSync: (synced) => {
+                  setError(null);
+                  setView(synced);
+                },
+                onPushNotify: (title, body) => onPushNotify(title, body, 'gold'),
+                onStatus: setWsStatus,
+                onError: (msg) => setError(msg),
+              });
+            }
+            return;
+          }
           setWsStatus('IDLE');
           setError(
-            'Questo sito statico non ha un server stanze attivo. Usa "Passa il Telefono" per giocare con gli amici su questo dispositivo oppure "Singolo Offline".'
+            'Il server personalizzato non risponde come JSON. Verifica l’URL o lascialo vuoto per usare il relay gratuito.'
           );
           return;
         }
@@ -530,13 +600,52 @@ export function useGameSession(
         window.clearTimeout(timeoutId);
         if (gen !== sessionGenRef.current) return;
         setHasLocalBackend(false);
+        if (!customServerUrl) {
+          closeSocket();
+          transportRef.current = 'RELAY';
+          if (mode === 'CREATE_ROOM') {
+            const cleanName = String(payload.playerName || playerName || 'Capitano');
+            relayRef.current = startRelayHostRoom({
+              playerId,
+              playerName: cleanName,
+              avatarId: playerAvatarId,
+              tactics: payload.tactics as MatchTactics | undefined,
+              onViewSync: (synced) => {
+                setError(null);
+                setView(synced);
+                activeRoomRef.current = {roomCode: synced.roomCode, name: cleanName};
+              },
+              onPushNotify: (title, body) => onPushNotify(title, body, 'gold'),
+              onStatus: setWsStatus,
+              onError: (msg) => setError(msg),
+            });
+          } else {
+            const cleanCode = String(payload.roomCode || '');
+            const cleanName = String(payload.playerName || playerName || 'Ospite');
+            activeRoomRef.current = {roomCode: cleanCode, name: cleanName};
+            relayRef.current = joinRelayGuestRoom({
+              roomCode: cleanCode,
+              playerId,
+              playerName: cleanName,
+              avatarId: playerAvatarId,
+              onViewSync: (synced) => {
+                setError(null);
+                setView(synced);
+              },
+              onPushNotify: (title, body) => onPushNotify(title, body, 'gold'),
+              onStatus: setWsStatus,
+              onError: (msg) => setError(msg),
+            });
+          }
+          return;
+        }
         setWsStatus('IDLE');
         setError(
-          'Nessun server stanze raggiungibile. Puoi giocare subito senza server né chiavi con "Passa il Telefono" o "Singolo Offline".'
+          'Nessun server stanze raggiungibile all’URL indicato. Lascia vuoto URL Server per usare il relay gratuito o usa "Passa il Telefono".'
         );
       }
     },
-    [customServerUrl, playerId, playerName, startHttpRealtime]
+    [customServerUrl, onPushNotify, playerAvatarId, playerId, playerName, startHttpRealtime, closeSocket]
   );
 
   const openWebSocket = useCallback(
@@ -735,6 +844,11 @@ export function useGameSession(
 
   const sendMultiplayerMessage = useCallback(
     async (payload: Record<string, unknown>) => {
+      if (transportRef.current === 'RELAY' && relayRef.current) {
+        relayRef.current.sendCommand(payload);
+        return;
+      }
+
       if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify(payload));
         return;
@@ -789,7 +903,57 @@ export function useGameSession(
     [customServerUrl, onPushNotify, playerId]
   );
 
-  // Create online multiplayer room (zero keys, direct Node server)
+  const startRelayHost = useCallback(
+    (cleanName: string, tactics?: MatchTactics) => {
+      closeSocket();
+      setError(null);
+      transportRef.current = 'RELAY';
+      relayRef.current = startRelayHostRoom({
+        playerId,
+        playerName: cleanName,
+        avatarId: playerAvatarId,
+        tactics,
+        onViewSync: (synced) => {
+          setError(null);
+          setView(synced);
+          activeRoomRef.current = {roomCode: synced.roomCode, name: cleanName};
+        },
+        onPushNotify: (title, body) => {
+          onPushNotify(title, body, 'gold');
+        },
+        onStatus: setWsStatus,
+        onError: (msg) => setError(msg),
+      });
+    },
+    [closeSocket, onPushNotify, playerAvatarId, playerId]
+  );
+
+  const startRelayGuest = useCallback(
+    (cleanCode: string, cleanName: string) => {
+      closeSocket();
+      setError(null);
+      transportRef.current = 'RELAY';
+      activeRoomRef.current = {roomCode: cleanCode, name: cleanName};
+      relayRef.current = joinRelayGuestRoom({
+        roomCode: cleanCode,
+        playerId,
+        playerName: cleanName,
+        avatarId: playerAvatarId,
+        onViewSync: (synced) => {
+          setError(null);
+          setView(synced);
+        },
+        onPushNotify: (title, body) => {
+          onPushNotify(title, body, 'gold');
+        },
+        onStatus: setWsStatus,
+        onError: (msg) => setError(msg),
+      });
+    },
+    [closeSocket, onPushNotify, playerAvatarId, playerId]
+  );
+
+  // Create online multiplayer room (uses local Node server if present, or zero-key MQTT relay on static sites like GitHub Pages)
   const createMultiplayerRoom = useCallback(
     (name: string, tactics?: MatchTactics) => {
       const cleanName = name.trim() || 'Capitano';
@@ -797,6 +961,12 @@ export function useGameSession(
       soloStateRef.current = null;
       setHandoffLocked(false);
       setHandoffTarget(null);
+
+      if (!customServerUrl && (hasLocalBackend === false || isStaticHostingHostname())) {
+        startRelayHost(cleanName, tactics);
+        return;
+      }
+
       openWebSocket({
         type: 'CREATE_ROOM',
         playerId,
@@ -805,7 +975,15 @@ export function useGameSession(
         tactics,
       });
     },
-    [openWebSocket, playerAvatarId, playerId, setPlayerName]
+    [
+      customServerUrl,
+      hasLocalBackend,
+      openWebSocket,
+      playerAvatarId,
+      playerId,
+      setPlayerName,
+      startRelayHost,
+    ]
   );
 
   // Join existing online multiplayer room
@@ -821,6 +999,12 @@ export function useGameSession(
       soloStateRef.current = null;
       setHandoffLocked(false);
       setHandoffTarget(null);
+
+      if (!customServerUrl && (hasLocalBackend === false || isStaticHostingHostname())) {
+        startRelayGuest(cleanCode, cleanName);
+        return;
+      }
+
       openWebSocket(
         {
           type: 'JOIN_ROOM',
@@ -832,7 +1016,15 @@ export function useGameSession(
         {roomCode: cleanCode, name: cleanName}
       );
     },
-    [openWebSocket, playerAvatarId, playerId, setPlayerName]
+    [
+      customServerUrl,
+      hasLocalBackend,
+      openWebSocket,
+      playerAvatarId,
+      playerId,
+      setPlayerName,
+      startRelayGuest,
+    ]
   );
 
   // Create offline solo lobby
@@ -977,7 +1169,10 @@ export function useGameSession(
   }, [closeSocket, playerId, syncLocalView]);
 
   const leaveSession = useCallback(() => {
-    if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
+    if (transportRef.current === 'RELAY' && relayRef.current) {
+      relayRef.current.close();
+      relayRef.current = null;
+    } else if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({type: 'LEAVE_ROOM'}));
     } else if (activeRoomRef.current) {
       const roomCode = activeRoomRef.current.roomCode;
