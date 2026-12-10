@@ -5,9 +5,12 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Eye,
   LayoutGrid,
+  Lock,
   MessageSquare,
   MessageSquarePlus,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -17,9 +20,11 @@ import type {
   MissionStance,
   TacticalIntent,
 } from '../engine/types.ts';
+import type {HandoffTarget} from '../hooks/useGameSession.ts';
 import {ChatPanel, type ChatChannel} from './ChatPanel.tsx';
 import {DossierPanel} from './DossierPanel.tsx';
 import {FeedbackModal} from './FeedbackSection.tsx';
+import {PlayerAvatar} from './PlayerAvatar.tsx';
 import {TacticalActionPanel} from './TacticalActionPanel.tsx';
 
 interface GameBoardProps {
@@ -47,6 +52,10 @@ interface GameBoardProps {
     tactical?: {intent: TacticalIntent; targetId: string}
   ) => void;
   onSendWhisper: (receiverId: string, text: string) => void;
+  handoffLocked?: boolean;
+  handoffTarget?: HandoffTarget | null;
+  onUnlockHandoff?: () => void;
+  onSwitchLocalViewer?: (targetId: string, lockPrivacy?: boolean) => void;
 }
 
 type MobileTab = 'TABLE' | 'CHAT' | 'DOSSIER' | 'CHRONICLE';
@@ -63,6 +72,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   onAction,
   onSendChat,
   onSendWhisper,
+  handoffLocked = false,
+  handoffTarget = null,
+  onUnlockHandoff,
+  onSwitchLocalViewer,
 }) => {
   const [mobileTab, setMobileTab] = useState<MobileTab>('TABLE');
   const [chatChannel, setChatChannel] = useState<ChatChannel>('PUBLIC');
@@ -77,6 +90,12 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const me = view.players.find((p) => p.id === view.meId);
   const isAlive = Boolean(me?.alive);
   const isTraitor = view.myRole === 'TRAITOR';
+  const isPassAndPlay = view.mode === 'PASS_AND_PLAY';
+  const isSharedTablePhase =
+    view.phase === 'ROUND_TABLE' ||
+    view.phase === 'BANISHMENT_REVEAL' ||
+    view.phase === 'BREAKFAST_REVEAL';
+  const aliveHumans = view.players.filter((p) => !p.isBot && p.alive);
 
   // Keep selected whisper partner valid only if currently selected player is missing or eliminated
   useEffect(() => {
@@ -179,7 +198,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   ? view.storyArc.title
                   : view.mode === 'SOLO_OFFLINE'
                     ? 'Singolo Offline'
-                    : `Stanza ${view.roomCode}`}
+                    : view.mode === 'PASS_AND_PLAY'
+                      ? 'Tavolo Locale'
+                      : `Stanza ${view.roomCode}`}
                 <span className="text-[#8E949E] font-normal"> · G{view.round}</span>
               </p>
             </div>
@@ -236,6 +257,51 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         </div>
       </header>
 
+      {/* Pass-and-Play Local Viewer Bar on Shared Table Phases */}
+      {isPassAndPlay && view.phase !== 'GAME_OVER' && onSwitchLocalViewer && isSharedTablePhase && (
+        <div className="shrink-0 border-b border-white/8 bg-[#121519]/95 px-2 sm:px-6 py-2">
+          <div className="max-w-7xl mx-auto flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => onSwitchLocalViewer('__PUBLIC_TABLE__', false)}
+              className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                !me
+                  ? 'border-[#C9A45C] bg-[#C9A45C]/18 text-[#E9D39D]'
+                  : 'border-white/10 bg-[#181B21] text-[#A2A7B0] hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Tavolo Pubblico</span>
+            </button>
+            <span className="text-[11px] text-[#69707C] px-1 shrink-0">Privato:</span>
+            {aliveHumans.map((p) => {
+              const active = view.meId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onSwitchLocalViewer(p.id, true)}
+                  className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'border-[#C9A45C] bg-[#242830] text-white'
+                      : 'border-white/10 bg-[#181B21] text-[#A2A7B0] hover:text-white'
+                  }`}
+                >
+                  <PlayerAvatar
+                    avatarId={p.avatarId}
+                    initials={p.initials}
+                    accentHex={p.accentHex}
+                    name={p.name}
+                    size="xs"
+                  />
+                  <span>{p.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Main Content: Flex-1 scroll container on Mobile (never overlapped by top or bottom bar), 3-column grid on Desktop */}
       <main
         className={`flex-1 min-h-0 w-full max-w-7xl mx-auto lg:flex-none lg:overflow-visible ${
@@ -269,7 +335,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               onSendWhisper={onSendWhisper}
               onReturnToTable={() => setMobileTab('TABLE')}
               onQuickAdvancePhase={
-                isAlive && view.phase === 'ROUND_TABLE' && !view.myCurrentAction
+                (isAlive || isPassAndPlay) && view.phase === 'ROUND_TABLE' && !view.myCurrentAction
                   ? () => onAction({type: 'CONFIRM_READY'})
                   : undefined
               }
@@ -395,6 +461,62 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         defaultNickname={me?.name}
         gameView={view}
       />
+
+      {/* Full-Screen Pass-and-Play Privacy Handoff Curtain */}
+      {isPassAndPlay && handoffLocked && handoffTarget && view.phase !== 'GAME_OVER' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Passa il telefono a ${handoffTarget.playerName}`}
+          className="fixed inset-0 z-50 bg-[#0E1012] flex items-center justify-center p-5"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#C9A45C]/35 bg-[#15181C] p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+            <div className="flex justify-center">
+              <PlayerAvatar
+                avatarId={handoffTarget.avatarId}
+                initials={handoffTarget.initials}
+                accentHex={handoffTarget.accentHex}
+                name={handoffTarget.playerName}
+                size="lg"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#C9A45C] uppercase tracking-wider flex items-center justify-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Passa il Telefono</span>
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
+                {handoffTarget.playerName}
+              </h2>
+              <p className="text-sm text-[#A2A7B0] leading-relaxed">
+                Assicurati che nessun altro stia guardando lo schermo prima di scoprire le tue scelte segrete.
+              </p>
+            </div>
+
+            <div className="space-y-2.5 pt-2">
+              <button
+                type="button"
+                onClick={onUnlockHandoff}
+                className="w-full min-h-[52px] px-5 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] active:scale-[0.99] inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <Eye className="w-4 h-4" />
+                <span>Sono {handoffTarget.playerName} · Mostra Schermo</span>
+              </button>
+
+              {isSharedTablePhase && onSwitchLocalViewer && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchLocalViewer('__PUBLIC_TABLE__', false)}
+                  className="w-full min-h-[44px] px-4 rounded-xl border border-white/12 bg-[#1D2128] text-xs font-medium text-[#C4C7CE] hover:text-white cursor-pointer"
+                >
+                  Torna al Tavolo Pubblico
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -8,6 +8,9 @@ import {
   MessageSquarePlus,
   Play,
   SlidersHorizontal,
+  Smartphone,
+  Trash2,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {getAvatarById} from '../engine/avatars.ts';
@@ -22,8 +25,10 @@ interface LobbyViewProps {
   error: string | null;
   onLeave: () => void;
   onUpdateTactics: (patch: Partial<MatchTactics>) => void;
-  onChangeAvatar: (avatarId: string) => void;
+  onChangeAvatar: (avatarId: string, targetLocalId?: string) => void;
   onReshuffleBotAvatars: () => void;
+  onAddLocalPlayer?: (name: string) => void;
+  onRemoveLocalPlayer?: (playerId: string) => void;
   onLaunch: (forcedRole?: Role) => void;
 }
 
@@ -34,22 +39,38 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   onUpdateTactics,
   onChangeAvatar,
   onReshuffleBotAvatars,
+  onAddLocalPlayer,
+  onRemoveLocalPlayer,
   onLaunch,
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [soloRoleChoice, setSoloRoleChoice] = useState<'RANDOM' | Role>('RANDOM');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [newLocalPlayerName, setNewLocalPlayerName] = useState('');
+  const [editingPlayerId, setEditingPlayerId] = useState<string>(view.meId);
 
   const me = view.players.find((p) => p.id === view.meId);
   const isHost = Boolean(me?.isHost);
   const isSolo = view.mode === 'SOLO_OFFLINE';
+  const isPassAndPlay = view.mode === 'PASS_AND_PLAY';
+  const editingPlayer =
+    (isPassAndPlay
+      ? view.players.find((p) => !p.isBot && p.id === editingPlayerId)
+      : me) ?? me;
   const humanCount = view.players.filter((p) => !p.isBot).length;
   const botCount = view.players.filter((p) => p.isBot).length;
   const canStart = view.players.length >= 4;
   const otherHumanAvatarIds = view.players
-    .filter((p) => !p.isBot && p.id !== view.meId && p.avatarId)
+    .filter((p) => !p.isBot && p.id !== (editingPlayer?.id ?? view.meId) && p.avatarId)
     .map((p) => p.avatarId as string);
+
+  const handleAddLocal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddLocalPlayer || view.players.length >= 12) return;
+    onAddLocalPlayer(newLocalPlayerName);
+    setNewLocalPlayerName('');
+  };
 
   const copyCode = async () => {
     try {
@@ -96,7 +117,11 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
           <div className="text-center truncate min-w-0">
             <span className="font-display text-sm sm:text-base font-semibold text-[#E9D39D]">
-              {isSolo ? 'Lobby Offline' : `Stanza ${view.roomCode}`}
+              {isSolo
+                ? 'Lobby Offline'
+                : isPassAndPlay
+                  ? 'Tavolo Locale · Passa Telefono'
+                  : `Stanza ${view.roomCode}`}
             </span>
           </div>
 
@@ -118,8 +143,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
       </header>
 
       <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6">
-        {/* Room Share Bar (Multiplayer only) */}
-        {!isSolo && (
+        {/* Room Share Bar (Multiplayer) or Local Pass-and-Play Notice */}
+        {view.mode === 'MULTIPLAYER' ? (
           <section className="rounded-2xl border border-[#C9A45C]/30 bg-[#15181C]/86 backdrop-blur-sm p-5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <p className="text-xs text-[#C9A45C] font-medium">
@@ -154,7 +179,19 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </button>
             </div>
           </section>
-        )}
+        ) : isPassAndPlay ? (
+          <section className="rounded-2xl border border-[#C9A45C]/30 bg-[#15181C]/86 backdrop-blur-sm p-4 sm:p-5 mb-6 flex items-start sm:items-center gap-3.5">
+            <Smartphone className="w-5 h-5 text-[#C9A45C] shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[#E9D39D]">
+                Passa il Telefono · Senza internet né chiavi API
+              </p>
+              <p className="mt-0.5 text-xs sm:text-sm text-[#C4C7CE]">
+                Aggiungi qui sotto i nomi degli amici al tavolo (fino a 12 totali tra umani e PNG). Durante le scelte segrete una tendina protegge lo schermo prima di ogni passaggio.
+              </p>
+            </div>
+          </section>
+        ) : null}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Players & Bot Roster */}
@@ -171,14 +208,19 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </span>
             </div>
 
-            {/* In-Lobby Avatar Picker so player can switch portrait anytime and see bots draw from residual */}
-            {me && (
+            {/* In-Lobby Avatar Picker so player (or each Pass-and-Play player) can pick portrait */}
+            {editingPlayer && (
               <div className="mt-3 mb-2">
+                {isPassAndPlay && (
+                  <p className="text-[11px] text-[#E9D39D] mb-1.5">
+                    Ritratto di <strong>{editingPlayer.name}</strong> (tocca un amico sotto per cambiarlo)
+                  </p>
+                )}
                 <AvatarPickerSelector
-                  selectedAvatarId={me.avatarId || 'av_01'}
-                  onSelectAvatar={onChangeAvatar}
-                  playerName={me.name}
-                  accentHex={me.accentHex}
+                  selectedAvatarId={editingPlayer.avatarId || 'av_01'}
+                  onSelectAvatar={(avatarId) => onChangeAvatar(avatarId, editingPlayer.id)}
+                  playerName={editingPlayer.name}
+                  accentHex={editingPlayer.accentHex}
                   takenByOthersIds={otherHumanAvatarIds}
                   compact
                   onReshuffleBots={isHost && botCount > 0 ? onReshuffleBotAvatars : undefined}
@@ -186,16 +228,49 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               </div>
             )}
 
+            {/* Pass-and-Play Add Local Friend Form */}
+            {isPassAndPlay && onAddLocalPlayer && (
+              <form onSubmit={handleAddLocal} className="mt-3 mb-3 flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={newLocalPlayerName}
+                  onChange={(e) => setNewLocalPlayerName(e.target.value)}
+                  disabled={view.players.length >= 12}
+                  placeholder={`Nome amico (Giocatore ${humanCount + 1})`}
+                  className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-white/12 bg-[#0E1012] px-3 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={view.players.length >= 12}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#C9A45C] text-[#0E1012] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#D6B46E] disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Aggiungi</span>
+                </button>
+              </form>
+            )}
+
             <ul className="divide-y divide-white/6 mt-2">
               {view.players.map((p) => {
                 const arch = p.archetype ? ARCHETYPES[p.archetype] : null;
                 const avatarDef = getAvatarById(p.avatarId);
+                const isSelectedForAvatar = isPassAndPlay && !p.isBot && editingPlayer?.id === p.id;
                 return (
                   <li
                     key={p.id}
-                    className="py-2.5 flex items-center justify-between gap-3"
+                    className={`py-2.5 flex items-center justify-between gap-2.5 ${
+                      isSelectedForAvatar ? 'bg-[#C9A45C]/8 -mx-2 px-2 rounded-xl' : ''
+                    }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      disabled={!isPassAndPlay || p.isBot}
+                      onClick={() => isPassAndPlay && !p.isBot && setEditingPlayerId(p.id)}
+                      className={`flex items-center gap-3 min-w-0 text-left flex-1 ${
+                        isPassAndPlay && !p.isBot ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
                       <PlayerAvatar
                         avatarId={p.avatarId}
                         initials={p.initials}
@@ -206,20 +281,35 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#F4F3EE] truncate">
                           {p.name}
-                          {p.id === view.meId ? ' (Tu)' : ''}
+                          {!isPassAndPlay && p.id === view.meId ? ' (Tu)' : ''}
+                          {isSelectedForAvatar ? ' · Modifica ritratto' : ''}
                         </p>
                         <p className="text-xs text-[#8E949E] truncate">
                           {p.isBot && arch
                             ? `PNG · ${arch.label}${avatarDef ? ` · ${avatarDef.label}` : ''}`
-                            : p.isHost
-                              ? `Creatore stanza${avatarDef ? ` · ${avatarDef.label}` : ''}`
-                              : p.connected
-                                ? `Connesso${avatarDef ? ` · ${avatarDef.label}` : ''}`
-                                : 'Riconnessione...'}
+                            : isPassAndPlay
+                              ? `Giocatore al tavolo${avatarDef ? ` · ${avatarDef.label}` : ''}`
+                              : p.isHost
+                                ? `Creatore stanza${avatarDef ? ` · ${avatarDef.label}` : ''}`
+                                : p.connected
+                                  ? `Connesso${avatarDef ? ` · ${avatarDef.label}` : ''}`
+                                  : 'Riconnessione...'}
                         </p>
                       </div>
-                    </div>
-                    {p.isBot && <Bot className="w-4 h-4 text-[#7B818C] shrink-0" />}
+                    </button>
+                    {p.isBot ? (
+                      <Bot className="w-4 h-4 text-[#7B818C] shrink-0" />
+                    ) : isPassAndPlay && !p.isHost && onRemoveLocalPlayer ? (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveLocalPlayer(p.id)}
+                        aria-label={`Rimuovi ${p.name}`}
+                        title={`Rimuovi ${p.name}`}
+                        className="min-h-[38px] min-w-[38px] rounded-lg border border-white/10 text-[#9CA3AF] hover:text-[#F09A9A] hover:border-[#C94A4A]/40 flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : null}
                   </li>
                 );
               })}
@@ -243,7 +333,9 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 <p className="mt-1.5 text-xs text-[#7B818C]">
                   {isSolo
                     ? 'Consigliati 6–8 PNG per bilanciare alleanze, sospetti e doppio traditore.'
-                    : 'Puoi aggiungere PNG anche in multiplayer per riempire la Tavola Rotonda.'}
+                    : isPassAndPlay
+                      ? 'Puoi giocare solo tra amici (0 PNG) oppure aggiungere bot per rendere il tavolo più ricco.'
+                      : 'Puoi aggiungere PNG anche in multiplayer per riempire la Tavola Rotonda.'}
                 </p>
               </div>
             )}

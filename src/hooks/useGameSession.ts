@@ -1,12 +1,14 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {onAuthStateChanged, type User} from 'firebase/auth';
-import type {Unsubscribe} from 'firebase/firestore';
 import {getAvatarById, getRandomAvatarId} from '../engine/avatars.ts';
 import {
+  addHumanPlayer,
   createInitialRoomState,
+  forceAdvancePhase,
+  getNextPendingHumanId,
   handleChatSubmission,
   handleWhisperSubmission,
   projectStateForPlayer,
+  removeLocalHumanPlayer,
   resetRoomToLobby,
   startMatch,
   submitPlayerAction,
@@ -23,25 +25,22 @@ import type {
   RoomGameState,
   TacticalIntent,
 } from '../engine/types.ts';
-import {
-  FIREBASE_PROJECT_ID,
-  auth,
-  isCloudConfigured,
-  signInWithGooglePopup,
-  signOutFirebase,
-} from '../firebase.ts';
-import {
-  createCloudRoom,
-  joinCloudRoom,
-  mutateCloudRoom,
-  subscribeCloudRoom,
-  type CloudCommand,
-} from '../services/cloudMultiplayer.ts';
 
 const PLAYER_ID_KEY = 'traditori_player_id';
 const PLAYER_NAME_KEY = 'traditori_player_name';
 const PLAYER_AVATAR_KEY = 'traditori_player_avatar_id';
 const SOLO_SAVE_KEY = 'traditori_solo_offline_save_v1';
+const CUSTOM_SERVER_KEY = 'traditori_custom_server_url_v1';
+const PUBLIC_TABLE_VIEWER_ID = '__PUBLIC_TABLE__';
+
+const SECRET_TURN_PHASES = new Set<GamePhase>([
+  'ROLE_REVEAL',
+  'MISSION',
+  'MINI_GAME',
+  'BANISHMENT_VOTE',
+  'NIGHT_CONCLAVE',
+  'FIRE_OF_TRUTH',
+]);
 
 function getOrCreatePlayerId(): string {
   if (typeof window === 'undefined') return 'plr_local';
@@ -108,44 +107,44 @@ const LOCAL_PHASE_PUSH: Record<
   },
 };
 
-function buildWsUrl(): string {
+function normalizeServerOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+function buildWsUrl(customServerUrl: string): string {
+  if (customServerUrl) {
+    const url = new URL('./ws', `${normalizeServerOrigin(customServerUrl)}/`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.toString();
+  }
   const url = new URL('./ws', window.location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return url.toString();
 }
 
-function buildApiUrl(subPath: string): string {
+function buildApiUrl(subPath: string, customServerUrl: string): string {
+  if (customServerUrl) {
+    return new URL(`./api/mp/${subPath}`, `${normalizeServerOrigin(customServerUrl)}/`).toString();
+  }
   return new URL(`./api/mp/${subPath}`, window.location.href).toString();
 }
 
-function buildHealthUrl(): string {
+function buildHealthUrl(customServerUrl: string): string {
+  if (customServerUrl) {
+    return new URL('./api/health', `${normalizeServerOrigin(customServerUrl)}/`).toString();
+  }
   return new URL('./api/health', window.location.href).toString();
 }
 
-function formatCloudAuthError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as {code?: unknown}).code)
-      : '';
-  const msg = err instanceof Error ? err.message : String(err);
-
-  if (code.includes('unauthorized-domain') || msg.includes('unauthorized-domain')) {
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'questo dominio';
-    return `Dominio ${host} non ancora autorizzato in Firebase Auth. Aggiungi "${host}" in Firebase Console → Authentication → Settings → Authorized domains (progetto ${FIREBASE_PROJECT_ID}).`;
-  }
-  if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
-    return 'Accesso Google annullato. Accedi con Google per usare le stanze multiplayer cloud.';
-  }
-  if (code.includes('popup-blocked')) {
-    return 'Il browser ha bloccato la finestra di accesso Google. Consenti i popup per questo sito e riprova.';
-  }
-  if (msg.toLowerCase().includes('quota exceeded')) {
-    return 'Limite giornaliero gratuito del database cloud raggiunto. Si azzererà domani o puoi giocare subito in Modalità Singolo Offline.';
-  }
-  if (msg.toLowerCase().includes('configurazione firebase cloud mancante')) {
-    return msg;
-  }
-  return 'Impossibile completare l’accesso al multiplayer cloud. Riprova o usa la Modalità Singolo Offline.';
+export interface HandoffTarget {
+  playerId: string;
+  playerName: string;
+  initials: string;
+  accentHex: string;
+  avatarId?: string;
 }
 
 export function useGameSession(
@@ -164,6 +163,10 @@ export function useGameSession(
     localStorage.setItem(PLAYER_AVATAR_KEY, initial);
     return initial;
   });
+  const [customServerUrl, setCustomServerUrlState] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem(CUSTOM_SERVER_KEY) || '';
+  });
   const [view, setView] = useState<ClientGameView | null>(null);
   const [wsStatus, setWsStatus] = useState<'IDLE' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING'>(
     'IDLE'
@@ -173,19 +176,17 @@ export function useGameSession(
     if (typeof window === 'undefined') return false;
     return Boolean(localStorage.getItem(SOLO_SAVE_KEY));
   });
-
-  // Firebase Cloud Auth & Backend detection state
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState<boolean>(false);
   const [hasLocalBackend, setHasLocalBackend] = useState<boolean | null>(null);
 
+  // Pass-and-Play privacy handoff state
+  const [handoffLocked, setHandoffLocked] = useState<boolean>(false);
+  const [handoffTarget, setHandoffTarget] = useState<HandoffTarget | null>(null);
+
   const soloStateRef = useRef<RoomGameState | null>(null);
-  const transportRef = useRef<'NONE' | 'WS' | 'HTTP' | 'FIREBASE'>('NONE');
+  const activeLocalPlayerIdRef = useRef<string>(playerId);
+  const transportRef = useRef<'NONE' | 'WS' | 'HTTP'>('NONE');
   const wsRef = useRef<WebSocket | null>(null);
   const sseRef = useRef<EventSource | null>(null);
-  const cloudUnsubRef = useRef<Unsubscribe | null>(null);
-  const cloudTimerRef = useRef<number | null>(null);
-  const lastCloudPhaseRef = useRef<GamePhase | null>(null);
   const activeRoomRef = useRef<{roomCode: string; name: string} | null>(null);
   const hasSyncedRoomRef = useRef<boolean>(false);
   const sessionGenRef = useRef<number>(0);
@@ -201,37 +202,27 @@ export function useGameSession(
     }
   }, []);
 
-  // Track Firebase Auth state
-  useEffect(() => {
-    if (!auth) {
-      setAuthReady(true);
-      return;
-    }
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCloudUser(user);
-      setAuthReady(true);
-      if (user?.displayName) {
-        setPlayerNameState((prev) => {
-          if (prev.trim().length > 0) return prev;
-          const firstName = user.displayName!.trim().split(/\s+/)[0].slice(0, 20);
-          if (firstName && typeof window !== 'undefined') {
-            localStorage.setItem(PLAYER_NAME_KEY, firstName);
-          }
-          return firstName || prev;
-        });
+  const setCustomServerUrl = useCallback((rawUrl: string) => {
+    const normalized = normalizeServerOrigin(rawUrl);
+    setCustomServerUrlState(normalized);
+    if (typeof window !== 'undefined') {
+      if (normalized) {
+        localStorage.setItem(CUSTOM_SERVER_KEY, normalized);
+      } else {
+        localStorage.removeItem(CUSTOM_SERVER_KEY);
       }
-    });
-    return unsub;
+    }
   }, []);
 
-  // Quietly detect whether a local/Express Node backend is serving /api/health (false on GitHub Pages)
+  // Quietly detect whether an Express/Node server is available (true on server.ts, false on GitHub Pages)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let cancelled = false;
+    setHasLocalBackend(null);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2500);
 
-    fetch(buildHealthUrl(), {cache: 'no-store', signal: controller.signal})
+    fetch(buildHealthUrl(customServerUrl), {cache: 'no-store', signal: controller.signal})
       .then(async (res) => {
         window.clearTimeout(timer);
         if (cancelled) return;
@@ -257,9 +248,9 @@ export function useGameSession(
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, []);
+  }, [customServerUrl]);
 
-  const persistSoloState = useCallback((state: RoomGameState | null) => {
+  const persistLocalState = useCallback((state: RoomGameState | null) => {
     soloStateRef.current = state;
     if (typeof window === 'undefined') return;
     if (!state) {
@@ -274,6 +265,55 @@ export function useGameSession(
       // Storage quota fallback
     }
   }, []);
+
+  const buildHandoffFor = useCallback(
+    (state: RoomGameState, targetId: string): HandoffTarget | null => {
+      const p = state.players.find((pl) => pl.id === targetId && !pl.isBot);
+      if (!p) return null;
+      return {
+        playerId: p.id,
+        playerName: p.name,
+        initials: p.initials,
+        accentHex: p.accentHex,
+        avatarId: p.avatarId,
+      };
+    },
+    []
+  );
+
+  const syncLocalView = useCallback(
+    (state: RoomGameState, viewerId: string, requireHandoff = false) => {
+      activeLocalPlayerIdRef.current = viewerId;
+      setView(projectStateForPlayer(state, viewerId));
+      if (state.mode === 'PASS_AND_PLAY' && requireHandoff && viewerId !== PUBLIC_TABLE_VIEWER_ID) {
+        const target = buildHandoffFor(state, viewerId);
+        setHandoffTarget(target);
+        setHandoffLocked(Boolean(target));
+      } else {
+        setHandoffLocked(false);
+        setHandoffTarget(null);
+      }
+    },
+    [buildHandoffFor]
+  );
+
+  const unlockHandoff = useCallback(() => {
+    setHandoffLocked(false);
+  }, []);
+
+  const switchPassAndPlayViewer = useCallback(
+    (targetId: string, lockPrivacy = true) => {
+      const st = soloStateRef.current;
+      if (!st || st.mode !== 'PASS_AND_PLAY') return;
+      if (targetId === PUBLIC_TABLE_VIEWER_ID) {
+        syncLocalView(st, PUBLIC_TABLE_VIEWER_ID, false);
+        return;
+      }
+      const sameViewer = activeLocalPlayerIdRef.current === targetId;
+      syncLocalView(st, targetId, lockPrivacy && !sameViewer);
+    },
+    [syncLocalView]
+  );
 
   const clearTimers = useCallback(() => {
     if (reconnectTimerRef.current) {
@@ -291,10 +331,6 @@ export function useGameSession(
     if (pollTimerRef.current) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
-    }
-    if (cloudTimerRef.current) {
-      window.clearInterval(cloudTimerRef.current);
-      cloudTimerRef.current = null;
     }
   }, []);
 
@@ -324,82 +360,11 @@ export function useGameSession(
       }
       sseRef.current = null;
     }
-    if (cloudUnsubRef.current) {
-      try {
-        cloudUnsubRef.current();
-      } catch {
-        // Ignore unsubscribe error
-      }
-      cloudUnsubRef.current = null;
-    }
-    lastCloudPhaseRef.current = null;
     transportRef.current = 'NONE';
     activeRoomRef.current = null;
     hasSyncedRoomRef.current = false;
     setWsStatus('IDLE');
   }, [clearTimers]);
-
-  const attachCloudRoomListener = useCallback(
-    (roomCode: string, name: string, uid: string, initialPhase: GamePhase, gen: number) => {
-      if (gen !== sessionGenRef.current) return;
-      transportRef.current = 'FIREBASE';
-      activeRoomRef.current = {roomCode, name};
-      hasSyncedRoomRef.current = true;
-      lastCloudPhaseRef.current = initialPhase;
-      setWsStatus('CONNECTED');
-
-      const isHostRef = {current: false};
-      const phaseEndsAtRef = {current: null as number | null};
-
-      cloudUnsubRef.current = subscribeCloudRoom(roomCode, uid, {
-        onSync: (syncedView, meta) => {
-          if (gen !== sessionGenRef.current) return;
-          isHostRef.current = meta.isHost;
-          phaseEndsAtRef.current = syncedView.phaseEndsAt;
-          setWsStatus('CONNECTED');
-          setError(null);
-          setView(syncedView);
-
-          if (lastCloudPhaseRef.current && lastCloudPhaseRef.current !== meta.phase) {
-            const notif = LOCAL_PHASE_PUSH[meta.phase];
-            if (notif) {
-              onPushNotify(notif.title, notif.body, notif.tone);
-            }
-          }
-          lastCloudPhaseRef.current = meta.phase;
-        },
-        onClosed: (reason) => {
-          if (gen !== sessionGenRef.current) return;
-          closeSocket();
-          setView(null);
-          setError(reason);
-        },
-        onError: (err) => {
-          if (gen !== sessionGenRef.current) return;
-          setWsStatus('RECONNECTING');
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.toLowerCase().includes('quota exceeded')) {
-            setError(
-              'Limite giornaliero del database cloud raggiunto. Riprova domani o gioca in Modalità Singolo Offline.'
-            );
-          }
-        },
-      });
-
-      // Host advances expired phase timers automatically in serverless cloud mode
-      cloudTimerRef.current = window.setInterval(() => {
-        if (gen !== sessionGenRef.current) return;
-        if (
-          isHostRef.current &&
-          phaseEndsAtRef.current &&
-          Date.now() >= phaseEndsAtRef.current
-        ) {
-          void mutateCloudRoom({roomCode, command: {type: 'CHECK_TIMER'}}).catch(() => {});
-        }
-      }, 2500);
-    },
-    [closeSocket, onPushNotify]
-  );
 
   const startHttpRealtime = useCallback(
     (roomCode: string, name: string, gen: number) => {
@@ -419,7 +384,8 @@ export function useGameSession(
       setWsStatus('CONNECTED');
 
       const streamUrl = buildApiUrl(
-        `stream/${encodeURIComponent(roomCode)}/${encodeURIComponent(playerId)}`
+        `stream/${encodeURIComponent(roomCode)}/${encodeURIComponent(playerId)}`,
+        customServerUrl
       );
 
       if (typeof EventSource !== 'undefined') {
@@ -464,7 +430,8 @@ export function useGameSession(
 
         try {
           const stateUrl = buildApiUrl(
-            `state/${encodeURIComponent(activeRoomRef.current.roomCode)}/${encodeURIComponent(playerId)}`
+            `state/${encodeURIComponent(activeRoomRef.current.roomCode)}/${encodeURIComponent(playerId)}`,
+            customServerUrl
           );
           const res = await fetch(stateUrl, {cache: 'no-store'});
           if (gen !== sessionGenRef.current) return;
@@ -501,7 +468,7 @@ export function useGameSession(
         }
       }, 3000);
     },
-    [clearTimers, closeSocket, onPushNotify, playerId]
+    [clearTimers, closeSocket, customServerUrl, onPushNotify, playerId]
   );
 
   const fallbackToHttp = useCallback(
@@ -516,7 +483,7 @@ export function useGameSession(
       const timeoutId = window.setTimeout(() => controller.abort(), 7000);
 
       try {
-        const res = await fetch(buildApiUrl(endpoint), {
+        const res = await fetch(buildApiUrl(endpoint, customServerUrl), {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify(payload),
@@ -531,7 +498,7 @@ export function useGameSession(
           setHasLocalBackend(false);
           setWsStatus('IDLE');
           setError(
-            'Sei su hosting statico (es. GitHub Pages): accedi con Google qui sopra per usare le stanze multiplayer cloud in tempo reale.'
+            'Questo sito statico non ha un server stanze attivo. Usa "Passa il Telefono" per giocare con gli amici su questo dispositivo oppure "Singolo Offline".'
           );
           return;
         }
@@ -551,6 +518,7 @@ export function useGameSession(
           return;
         }
 
+        setHasLocalBackend(true);
         setError(null);
         setView(data.view);
         const syncedCode = data.roomCode || data.view.roomCode;
@@ -564,11 +532,11 @@ export function useGameSession(
         setHasLocalBackend(false);
         setWsStatus('IDLE');
         setError(
-          'Server locale non raggiungibile: accedi con Google qui sopra per giocare sulle stanze multiplayer cloud (funziona anche da GitHub Pages).'
+          'Nessun server stanze raggiungibile. Puoi giocare subito senza server né chiavi con "Passa il Telefono" o "Singolo Offline".'
         );
       }
     },
-    [playerId, playerName, startHttpRealtime]
+    [customServerUrl, playerId, playerName, startHttpRealtime]
   );
 
   const openWebSocket = useCallback(
@@ -628,13 +596,13 @@ export function useGameSession(
           void fallbackToHttp(initialType, onOpenPayload, gen);
         } else {
           setWsStatus('IDLE');
-          setError('Connessione al server persa. Puoi riprovare o giocare in Modalità Offline.');
+          setError('Connessione al server persa. Puoi riprovare o giocare offline.');
         }
       };
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(buildWsUrl());
+        ws = new WebSocket(buildWsUrl(customServerUrl));
       } catch {
         triggerHttpFallback();
         return;
@@ -675,6 +643,7 @@ export function useGameSession(
             }
             const synced = msg.payload as ClientGameView;
             hasSyncedRoomRef.current = true;
+            setHasLocalBackend(true);
             setWsStatus('CONNECTED');
             setError(null);
             setView(synced);
@@ -752,40 +721,20 @@ export function useGameSession(
         }, 2000);
       };
     },
-    [clearTimers, closeSocket, fallbackToHttp, onPushNotify, playerAvatarId, playerId, playerName]
+    [
+      clearTimers,
+      closeSocket,
+      customServerUrl,
+      fallbackToHttp,
+      onPushNotify,
+      playerAvatarId,
+      playerId,
+      playerName,
+    ]
   );
 
   const sendMultiplayerMessage = useCallback(
-    async (payload: CloudCommand) => {
-      if (transportRef.current === 'FIREBASE') {
-        const room = activeRoomRef.current;
-        if (!room) return;
-        const gen = sessionGenRef.current;
-        try {
-          const res = await mutateCloudRoom({roomCode: room.roomCode, command: payload});
-          if (gen !== sessionGenRef.current) return;
-          if (!res.ok) {
-            if (res.error) setError(res.error);
-            return;
-          }
-          if (res.view) {
-            setView(res.view);
-          }
-          if (res.eavesdropNotif) {
-            onPushNotify(
-              'Hai origliato un sussurro!',
-              'Un sussurro frammentato nei corridoi è stato trascritto nel tuo Dossier.',
-              'gold'
-            );
-          }
-        } catch (err) {
-          if (gen === sessionGenRef.current) {
-            setError(formatCloudAuthError(err));
-          }
-        }
-        return;
-      }
-
+    async (payload: Record<string, unknown>) => {
       if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify(payload));
         return;
@@ -795,7 +744,7 @@ export function useGameSession(
       if (!room) return;
       const gen = sessionGenRef.current;
       try {
-        const res = await fetch(buildApiUrl('command'), {
+        const res = await fetch(buildApiUrl('command', customServerUrl), {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
@@ -837,159 +786,17 @@ export function useGameSession(
         }
       }
     },
-    [onPushNotify, playerId]
+    [customServerUrl, onPushNotify, playerId]
   );
 
-  const signInCloud = useCallback(async () => {
-    setError(null);
-    try {
-      const cred = await signInWithGooglePopup();
-      return cred.user;
-    } catch (err) {
-      setError(formatCloudAuthError(err));
-      return null;
-    }
-  }, []);
-
-  const signOutCloud = useCallback(async () => {
-    if (transportRef.current === 'FIREBASE') {
-      const room = activeRoomRef.current;
-      if (room) {
-        await mutateCloudRoom({roomCode: room.roomCode, command: {type: 'LEAVE_ROOM'}}).catch(
-          () => {}
-        );
-      }
-      closeSocket();
-      setView(null);
-    }
-    await signOutFirebase().catch(() => {});
-  }, [closeSocket]);
-
-  const startCloudCreate = useCallback(
-    async (cleanName: string, tactics?: MatchTactics) => {
-      closeSocket();
-      const gen = sessionGenRef.current;
-      setError(null);
-      setWsStatus('CONNECTING');
-
-      if (!isCloudConfigured || !auth) {
-        setWsStatus('IDLE');
-        setError(
-          'Configurazione Firebase Cloud mancante in questa build: imposta i GitHub Secrets VITE_FIREBASE_* nel repository oppure gioca subito in Modalità Singolo Offline.'
-        );
-        return;
-      }
-
-      let activeUser = auth.currentUser;
-      if (!activeUser) {
-        try {
-          const cred = await signInWithGooglePopup();
-          activeUser = cred.user;
-        } catch (err) {
-          if (gen !== sessionGenRef.current) return;
-          setWsStatus('IDLE');
-          setError(formatCloudAuthError(err));
-          return;
-        }
-      }
-
-      if (gen !== sessionGenRef.current || !activeUser) return;
-
-      try {
-        const created = await createCloudRoom({
-          playerName: cleanName,
-          avatarId: playerAvatarId,
-          tactics,
-        });
-        if (gen !== sessionGenRef.current) return;
-        setView(created.view);
-        attachCloudRoomListener(
-          created.roomCode,
-          cleanName,
-          activeUser.uid,
-          created.view.phase,
-          gen
-        );
-      } catch (err) {
-        if (gen !== sessionGenRef.current) return;
-        setWsStatus('IDLE');
-        setError(formatCloudAuthError(err));
-      }
-    },
-    [attachCloudRoomListener, closeSocket, playerAvatarId]
-  );
-
-  const startCloudJoin = useCallback(
-    async (cleanCode: string, cleanName: string) => {
-      closeSocket();
-      const gen = sessionGenRef.current;
-      setError(null);
-      setWsStatus('CONNECTING');
-
-      if (!isCloudConfigured || !auth) {
-        setWsStatus('IDLE');
-        setError(
-          'Configurazione Firebase Cloud mancante in questa build: imposta i GitHub Secrets VITE_FIREBASE_* nel repository oppure gioca subito in Modalità Singolo Offline.'
-        );
-        return;
-      }
-
-      let activeUser = auth.currentUser;
-      if (!activeUser) {
-        try {
-          const cred = await signInWithGooglePopup();
-          activeUser = cred.user;
-        } catch (err) {
-          if (gen !== sessionGenRef.current) return;
-          setWsStatus('IDLE');
-          setError(formatCloudAuthError(err));
-          return;
-        }
-      }
-
-      if (gen !== sessionGenRef.current || !activeUser) return;
-
-      try {
-        const joined = await joinCloudRoom({
-          roomCode: cleanCode,
-          playerName: cleanName,
-          avatarId: playerAvatarId,
-        });
-        if (gen !== sessionGenRef.current) return;
-        if (!joined.ok) {
-          setWsStatus('IDLE');
-          setError(joined.error);
-          return;
-        }
-        setView(joined.view);
-        attachCloudRoomListener(
-          joined.roomCode,
-          cleanName,
-          activeUser.uid,
-          joined.view.phase,
-          gen
-        );
-      } catch (err) {
-        if (gen !== sessionGenRef.current) return;
-        setWsStatus('IDLE');
-        setError(formatCloudAuthError(err));
-      }
-    },
-    [attachCloudRoomListener, closeSocket, playerAvatarId]
-  );
-
-  // Create online multiplayer room (uses Firebase Cloud whenever signed in OR on static hosts like GitHub Pages)
+  // Create online multiplayer room (zero keys, direct Node server)
   const createMultiplayerRoom = useCallback(
     (name: string, tactics?: MatchTactics) => {
       const cleanName = name.trim() || 'Capitano';
       setPlayerName(cleanName);
       soloStateRef.current = null;
-
-      if (auth?.currentUser || hasLocalBackend === false) {
-        void startCloudCreate(cleanName, tactics);
-        return;
-      }
-
+      setHandoffLocked(false);
+      setHandoffTarget(null);
       openWebSocket({
         type: 'CREATE_ROOM',
         playerId,
@@ -998,7 +805,7 @@ export function useGameSession(
         tactics,
       });
     },
-    [hasLocalBackend, openWebSocket, playerAvatarId, playerId, setPlayerName, startCloudCreate]
+    [openWebSocket, playerAvatarId, playerId, setPlayerName]
   );
 
   // Join existing online multiplayer room
@@ -1006,18 +813,14 @@ export function useGameSession(
     (roomCode: string, name: string) => {
       const cleanCode = roomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
       const cleanName = name.trim() || 'Ospite';
-      if (cleanCode.length < 6) {
+      if (cleanCode.length < 4) {
         setError('Inserisci un codice stanza valido (6 caratteri).');
         return;
       }
       setPlayerName(cleanName);
       soloStateRef.current = null;
-
-      if (auth?.currentUser || hasLocalBackend === false) {
-        void startCloudJoin(cleanCode, cleanName);
-        return;
-      }
-
+      setHandoffLocked(false);
+      setHandoffTarget(null);
       openWebSocket(
         {
           type: 'JOIN_ROOM',
@@ -1029,7 +832,7 @@ export function useGameSession(
         {roomCode: cleanCode, name: cleanName}
       );
     },
-    [hasLocalBackend, openWebSocket, playerAvatarId, playerId, setPlayerName, startCloudJoin]
+    [openWebSocket, playerAvatarId, playerId, setPlayerName]
   );
 
   // Create offline solo lobby
@@ -1047,41 +850,101 @@ export function useGameSession(
         hostAvatarId: playerAvatarId,
         tactics,
       });
-      persistSoloState(state);
-      setView(projectStateForPlayer(state, playerId));
+      persistLocalState(state);
+      syncLocalView(state, playerId, false);
     },
-    [closeSocket, persistSoloState, playerAvatarId, playerId, setPlayerName]
+    [closeSocket, persistLocalState, playerAvatarId, playerId, setPlayerName, syncLocalView]
+  );
+
+  // Create Pass-and-Play local table lobby (2-12 friends on one shared device, 0 keys / 0 server)
+  const startPassAndPlayLobby = useCallback(
+    (name: string, tactics?: MatchTactics) => {
+      closeSocket();
+      setError(null);
+      const cleanName = name.trim() || 'Giocatore 1';
+      setPlayerName(cleanName);
+      const state = createInitialRoomState({
+        roomCode: 'TAVOLO',
+        mode: 'PASS_AND_PLAY',
+        hostId: playerId,
+        hostName: cleanName,
+        hostAvatarId: playerAvatarId,
+        tactics,
+      });
+      // Add starter second human player so friends can add/edit right away
+      addHumanPlayer(state, `loc_${Date.now().toString(36)}_2`, 'Giocatore 2');
+      persistLocalState(state);
+      syncLocalView(state, playerId, false);
+    },
+    [closeSocket, persistLocalState, playerAvatarId, playerId, setPlayerName, syncLocalView]
+  );
+
+  const addPassAndPlayPlayer = useCallback(
+    (name: string) => {
+      const st = soloStateRef.current;
+      if (!st || st.mode !== 'PASS_AND_PLAY') return;
+      const humansCount = st.players.filter((p) => !p.isBot).length;
+      const cleanName = name.trim().slice(0, 20) || `Giocatore ${humansCount + 1}`;
+      const localId = `loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const res = addHumanPlayer(st, localId, cleanName);
+      if (!res.ok) {
+        setError(res.error || 'Impossibile aggiungere giocatore.');
+        return;
+      }
+      setError(null);
+      persistLocalState(st);
+      syncLocalView(st, activeLocalPlayerIdRef.current, false);
+    },
+    [persistLocalState, syncLocalView]
+  );
+
+  const removePassAndPlayPlayer = useCallback(
+    (targetId: string) => {
+      const st = soloStateRef.current;
+      if (!st || st.mode !== 'PASS_AND_PLAY') return;
+      removeLocalHumanPlayer(st, targetId);
+      persistLocalState(st);
+      const nextViewer =
+        activeLocalPlayerIdRef.current === targetId ? playerId : activeLocalPlayerIdRef.current;
+      syncLocalView(st, nextViewer, false);
+    },
+    [persistLocalState, playerId, syncLocalView]
   );
 
   const setPlayerAvatarId = useCallback(
-    (nextAvatarId: string) => {
+    (nextAvatarId: string, targetLocalId?: string) => {
       if (!getAvatarById(nextAvatarId)) return;
-      setPlayerAvatarIdState(nextAvatarId);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(PLAYER_AVATAR_KEY, nextAvatarId);
+      const st = soloStateRef.current;
+      const editingId = targetLocalId || playerId;
+      if (editingId === playerId) {
+        setPlayerAvatarIdState(nextAvatarId);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem(PLAYER_AVATAR_KEY, nextAvatarId);
+        }
       }
-      if (soloStateRef.current) {
-        updatePlayerAvatar(soloStateRef.current, playerId, nextAvatarId);
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
+      if (st) {
+        updatePlayerAvatar(st, editingId, nextAvatarId);
+        persistLocalState(st);
+        syncLocalView(st, activeLocalPlayerIdRef.current, false);
         return;
       }
       void sendMultiplayerMessage({type: 'UPDATE_AVATAR', avatarId: nextAvatarId});
     },
-    [persistSoloState, playerId, sendMultiplayerMessage]
+    [persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]
   );
 
   const reshuffleBotAvatars = useCallback(() => {
-    if (soloStateRef.current) {
-      updatePlayerAvatar(soloStateRef.current, playerId, 'RESHUFFLE_BOTS');
-      persistSoloState(soloStateRef.current);
-      setView(projectStateForPlayer(soloStateRef.current, playerId));
+    const st = soloStateRef.current;
+    if (st) {
+      updatePlayerAvatar(st, playerId, 'RESHUFFLE_BOTS');
+      persistLocalState(st);
+      syncLocalView(st, activeLocalPlayerIdRef.current, false);
       return;
     }
     void sendMultiplayerMessage({type: 'UPDATE_AVATAR', avatarId: 'RESHUFFLE_BOTS'});
-  }, [persistSoloState, playerId, sendMultiplayerMessage]);
+  }, [persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]);
 
-  // Resume saved solo offline match
+  // Resume saved offline match (Solo or Pass-and-Play)
   const resumeSoloOffline = useCallback(() => {
     if (typeof window === 'undefined') return;
     const raw = localStorage.getItem(SOLO_SAVE_KEY);
@@ -1094,22 +957,31 @@ export function useGameSession(
       parsed.eavesdrops = parsed.eavesdrops ?? [];
       parsed.whispers = parsed.whispers ?? [];
       soloStateRef.current = parsed;
-      setView(projectStateForPlayer(parsed, playerId));
+      if (parsed.mode === 'PASS_AND_PLAY') {
+        if (SECRET_TURN_PHASES.has(parsed.phase)) {
+          const nextId =
+            getNextPendingHumanId(parsed) ||
+            parsed.players.find((p) => !p.isBot && p.alive)?.id ||
+            playerId;
+          syncLocalView(parsed, nextId, true);
+        } else {
+          syncLocalView(parsed, PUBLIC_TABLE_VIEWER_ID, false);
+        }
+      } else {
+        syncLocalView(parsed, playerId, false);
+      }
     } catch {
       localStorage.removeItem(SOLO_SAVE_KEY);
       setHasSavedSolo(false);
     }
-  }, [closeSocket, playerId]);
+  }, [closeSocket, playerId, syncLocalView]);
 
   const leaveSession = useCallback(() => {
-    if (transportRef.current === 'FIREBASE' && activeRoomRef.current) {
-      const roomCode = activeRoomRef.current.roomCode;
-      void mutateCloudRoom({roomCode, command: {type: 'LEAVE_ROOM'}}).catch(() => {});
-    } else if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
+    if (transportRef.current === 'WS' && wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({type: 'LEAVE_ROOM'}));
     } else if (activeRoomRef.current) {
       const roomCode = activeRoomRef.current.roomCode;
-      void fetch(buildApiUrl('command'), {
+      void fetch(buildApiUrl('command', customServerUrl), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({type: 'LEAVE_ROOM', roomCode, playerId}),
@@ -1118,52 +990,65 @@ export function useGameSession(
     }
     closeSocket();
     soloStateRef.current = null;
+    setHandoffLocked(false);
+    setHandoffTarget(null);
     setView(null);
     setError(null);
-  }, [closeSocket, playerId]);
+  }, [closeSocket, customServerUrl, playerId]);
 
   const updateTactics = useCallback(
     (patch: Partial<MatchTactics>) => {
-      if (soloStateRef.current) {
-        updateRoomTactics(soloStateRef.current, patch);
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
+      const st = soloStateRef.current;
+      if (st) {
+        updateRoomTactics(st, patch);
+        persistLocalState(st);
+        syncLocalView(st, activeLocalPlayerIdRef.current, false);
         return;
       }
       void sendMultiplayerMessage({type: 'UPDATE_TACTICS', tactics: patch});
     },
-    [persistSoloState, playerId, sendMultiplayerMessage]
+    [persistLocalState, sendMultiplayerMessage, syncLocalView]
   );
 
   const launchMatch = useCallback(
     (forcedRole?: Role) => {
       setError(null);
-      if (soloStateRef.current) {
-        const res = startMatch(soloStateRef.current, forcedRole);
+      const st = soloStateRef.current;
+      if (st) {
+        const res = startMatch(st, forcedRole);
         if (!res.ok) {
           setError(res.error || 'Impossibile avviare la partita.');
           return;
         }
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
-        const p = LOCAL_PHASE_PUSH.ROLE_REVEAL;
-        onPushNotify(p.title, p.body, p.tone);
+        persistLocalState(st);
+        if (st.mode === 'PASS_AND_PLAY') {
+          const firstHuman =
+            getNextPendingHumanId(st) ||
+            st.players.find((p) => !p.isBot && p.alive)?.id ||
+            playerId;
+          syncLocalView(st, firstHuman, true);
+        } else {
+          syncLocalView(st, playerId, false);
+          const p = LOCAL_PHASE_PUSH.ROLE_REVEAL;
+          onPushNotify(p.title, p.body, p.tone);
+        }
         return;
       }
       void sendMultiplayerMessage({type: 'START_MATCH'});
     },
-    [onPushNotify, persistSoloState, playerId, sendMultiplayerMessage]
+    [onPushNotify, persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]
   );
 
   const restartToLobby = useCallback(() => {
-    if (soloStateRef.current) {
-      resetRoomToLobby(soloStateRef.current);
-      persistSoloState(soloStateRef.current);
-      setView(projectStateForPlayer(soloStateRef.current, playerId));
+    const st = soloStateRef.current;
+    if (st) {
+      resetRoomToLobby(st);
+      persistLocalState(st);
+      syncLocalView(st, playerId, false);
       return;
     }
     void sendMultiplayerMessage({type: 'RESTART_TO_LOBBY'});
-  }, [persistSoloState, playerId, sendMultiplayerMessage]);
+  }, [persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]);
 
   const sendAction = useCallback(
     (
@@ -1176,10 +1061,68 @@ export function useGameSession(
         | {type: 'FIRE_CHOICE'; choice: FireChoice}
         | {type: 'FORCE_ADVANCE'}
     ) => {
-      if (soloStateRef.current) {
-        const res = submitPlayerAction(soloStateRef.current, playerId, action);
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
+      const st = soloStateRef.current;
+      if (st) {
+        if (st.mode === 'PASS_AND_PLAY') {
+          const actingId = activeLocalPlayerIdRef.current;
+          const prevPhase = st.phase;
+
+          // On shared group phases (ROUND_TABLE, BANISHMENT_REVEAL, BREAKFAST_REVEAL), allow single-tap table advance
+          if (
+            action.type === 'FORCE_ADVANCE' ||
+            (action.type === 'CONFIRM_READY' &&
+              (st.phase === 'ROUND_TABLE' ||
+                st.phase === 'BANISHMENT_REVEAL' ||
+                st.phase === 'BREAKFAST_REVEAL'))
+          ) {
+            forceAdvancePhase(st);
+          } else {
+            submitPlayerAction(st, actingId, action);
+          }
+
+          persistLocalState(st);
+
+          if (st.phase !== prevPhase) {
+            if (st.phase === 'GAME_OVER') {
+              const firstHuman = st.players.find((p) => !p.isBot)?.id || playerId;
+              syncLocalView(st, firstHuman, false);
+              const notif = LOCAL_PHASE_PUSH.GAME_OVER;
+              onPushNotify(notif.title, notif.body, notif.tone);
+            } else if (SECRET_TURN_PHASES.has(st.phase)) {
+              const firstPending =
+                getNextPendingHumanId(st) ||
+                st.players.find((p) => !p.isBot && p.alive)?.id ||
+                playerId;
+              syncLocalView(st, firstPending, true);
+            } else {
+              // Public table phase: neutral view with zero secrets leaked
+              syncLocalView(st, PUBLIC_TABLE_VIEWER_ID, false);
+            }
+            return;
+          }
+
+          // Phase didn't change yet
+          if (st.phase === 'MINI_GAME' && action.type === 'MINI_GAME_SUBMIT') {
+            // Stay on same player so they see their puzzle result before passing phone
+            syncLocalView(st, actingId, false);
+            return;
+          }
+
+          if (SECRET_TURN_PHASES.has(st.phase)) {
+            const nextPending = getNextPendingHumanId(st, actingId);
+            if (nextPending && nextPending !== actingId) {
+              syncLocalView(st, nextPending, true);
+              return;
+            }
+          }
+
+          syncLocalView(st, actingId, false);
+          return;
+        }
+
+        const res = submitPlayerAction(st, playerId, action);
+        persistLocalState(st);
+        syncLocalView(st, playerId, false);
         if (res.advanced && res.phaseChangedTo && LOCAL_PHASE_PUSH[res.phaseChangedTo]) {
           const notif = LOCAL_PHASE_PUSH[res.phaseChangedTo];
           onPushNotify(notif.title, notif.body, notif.tone);
@@ -1188,18 +1131,22 @@ export function useGameSession(
       }
       void sendMultiplayerMessage({type: 'PLAYER_ACTION', action});
     },
-    [onPushNotify, persistSoloState, playerId, sendMultiplayerMessage]
+    [onPushNotify, persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]
   );
 
   const sendWhisper = useCallback(
     (receiverId: string, text: string) => {
       const cleanText = text.trim();
       if (!cleanText || !receiverId) return;
-      if (soloStateRef.current) {
-        const res = handleWhisperSubmission(soloStateRef.current, playerId, receiverId, cleanText);
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
-        if (res && res.eavesdrops.some((e) => e.interceptedBy === playerId)) {
+      const st = soloStateRef.current;
+      if (st) {
+        const senderId =
+          st.mode === 'PASS_AND_PLAY' ? activeLocalPlayerIdRef.current : playerId;
+        if (senderId === PUBLIC_TABLE_VIEWER_ID) return;
+        const res = handleWhisperSubmission(st, senderId, receiverId, cleanText);
+        persistLocalState(st);
+        syncLocalView(st, senderId, false);
+        if (res && res.eavesdrops.some((e) => e.interceptedBy === senderId)) {
           onPushNotify(
             'Hai origliato un sussurro!',
             'Un sussurro frammentato nei corridoi è stato trascritto nel tuo Dossier.',
@@ -1210,7 +1157,7 @@ export function useGameSession(
       }
       void sendMultiplayerMessage({type: 'SEND_WHISPER', receiverId, text: cleanText});
     },
-    [onPushNotify, persistSoloState, playerId, sendMultiplayerMessage]
+    [onPushNotify, persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]
   );
 
   const sendChat = useCallback(
@@ -1219,18 +1166,22 @@ export function useGameSession(
       channel: 'PUBLIC' | 'TRAITORS',
       tactical?: {intent: TacticalIntent; targetId: string}
     ) => {
-      if (soloStateRef.current) {
-        handleChatSubmission(soloStateRef.current, playerId, text, channel, tactical);
-        persistSoloState(soloStateRef.current);
-        setView(projectStateForPlayer(soloStateRef.current, playerId));
+      const st = soloStateRef.current;
+      if (st) {
+        const senderId =
+          st.mode === 'PASS_AND_PLAY' ? activeLocalPlayerIdRef.current : playerId;
+        if (senderId === PUBLIC_TABLE_VIEWER_ID) return;
+        handleChatSubmission(st, senderId, text, channel, tactical);
+        persistLocalState(st);
+        syncLocalView(st, senderId, false);
         return;
       }
       void sendMultiplayerMessage({type: 'CHAT_MESSAGE', text, channel, tactical});
     },
-    [persistSoloState, playerId, sendMultiplayerMessage]
+    [persistLocalState, playerId, sendMultiplayerMessage, syncLocalView]
   );
 
-  // Cleanup socket/SSE/Firestore listener on unmount
+  // Cleanup socket/SSE on unmount
   useEffect(() => {
     return () => {
       closeSocket();
@@ -1244,19 +1195,24 @@ export function useGameSession(
     playerAvatarId,
     setPlayerAvatarId,
     reshuffleBotAvatars,
+    customServerUrl,
+    setCustomServerUrl,
+    hasLocalBackend,
+    handoffLocked,
+    handoffTarget,
+    unlockHandoff,
+    switchPassAndPlayViewer,
+    addPassAndPlayPlayer,
+    removePassAndPlayPlayer,
     view,
     wsStatus,
     error,
     clearError: () => setError(null),
     hasSavedSolo,
-    cloudUser,
-    authReady,
-    hasLocalBackend,
-    signInCloud,
-    signOutCloud,
     createMultiplayerRoom,
     joinMultiplayerRoom,
     startSoloOfflineLobby,
+    startPassAndPlayLobby,
     resumeSoloOffline,
     leaveSession,
     updateTactics,

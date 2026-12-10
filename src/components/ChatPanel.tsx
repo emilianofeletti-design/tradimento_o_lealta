@@ -576,13 +576,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={
-            !isAlive
-              ? 'I giocatori eliminati non possono scrivere'
-              : channel === 'WHISPERS'
-                ? `Bisbiglia a ${partnerName}...`
-                : channel === 'TRAITORS'
-                  ? 'Messaggio ai Traditori...'
-                  : 'Scrivi alla Tavola Rotonda...'
+            view.mode === 'PASS_AND_PLAY' && !me
+              ? 'Tocca il tuo nome nella barra in alto per parlare o sussurrare'
+              : !isAlive
+                ? 'I giocatori eliminati non possono scrivere'
+                : channel === 'WHISPERS'
+                  ? `Bisbiglia a ${partnerName}...`
+                  : channel === 'TRAITORS'
+                    ? 'Messaggio ai Traditori...'
+                    : 'Scrivi alla Tavola Rotonda...'
           }
           className="flex-1 min-w-0 w-full min-h-[46px] rounded-xl border border-white/12 bg-[#0E1012] px-3.5 text-base sm:text-sm text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C] disabled:opacity-50"
         />

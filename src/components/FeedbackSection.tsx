@@ -71,7 +71,13 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
   const diagnosticsSummary = useMemo(() => {
     const parts: string[] = [];
     if (diagnostics.mode) {
-      parts.push(diagnostics.mode === 'SOLO_OFFLINE' ? 'Singolo Offline' : 'Multiplayer');
+      parts.push(
+        diagnostics.mode === 'SOLO_OFFLINE'
+          ? 'Singolo Offline'
+          : diagnostics.mode === 'PASS_AND_PLAY'
+            ? 'Passa il Telefono'
+            : 'Multiplayer'
+      );
     }
     if (diagnostics.phase) parts.push(`Fase ${diagnostics.phase}`);
     if (typeof diagnostics.round === 'number' && diagnostics.round > 0) {

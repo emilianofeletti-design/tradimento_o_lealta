@@ -33,18 +33,24 @@ export default function App() {
     playerAvatarId,
     setPlayerAvatarId,
     reshuffleBotAvatars,
+    customServerUrl,
+    setCustomServerUrl,
+    hasLocalBackend,
+    handoffLocked,
+    handoffTarget,
+    unlockHandoff,
+    switchPassAndPlayViewer,
+    addPassAndPlayPlayer,
+    removePassAndPlayPlayer,
     view,
     wsStatus,
     error,
     clearError,
     hasSavedSolo,
-    cloudUser,
-    hasLocalBackend,
-    signInCloud,
-    signOutCloud,
     createMultiplayerRoom,
     joinMultiplayerRoom,
     startSoloOfflineLobby,
+    startPassAndPlayLobby,
     resumeSoloOffline,
     leaveSession,
     updateTactics,
@@ -103,15 +109,15 @@ export default function App() {
             onChangeAvatar={setPlayerAvatarId}
             hasSavedSolo={hasSavedSolo}
             isConnecting={wsStatus === 'CONNECTING'}
-            cloudUser={cloudUser}
-            needsCloudSignIn={hasLocalBackend === false && !cloudUser}
-            onSignInCloud={signInCloud}
-            onSignOutCloud={signOutCloud}
+            hasLocalBackend={hasLocalBackend}
+            customServerUrl={customServerUrl}
+            onChangeServerUrl={setCustomServerUrl}
             error={error}
             onClearError={clearError}
             onCreateMultiplayer={createMultiplayerRoom}
             onJoinMultiplayer={joinMultiplayerRoom}
             onStartSolo={startSoloOfflineLobby}
+            onStartPassAndPlay={startPassAndPlayLobby}
             onResumeSolo={resumeSoloOffline}
             pushPermission={permission}
             soundEnabled={soundEnabled}
@@ -126,6 +132,8 @@ export default function App() {
             onUpdateTactics={updateTactics}
             onChangeAvatar={setPlayerAvatarId}
             onReshuffleBotAvatars={reshuffleBotAvatars}
+            onAddLocalPlayer={addPassAndPlayPlayer}
+            onRemoveLocalPlayer={removePassAndPlayPlayer}
             onLaunch={launchMatch}
           />
         ) : (
@@ -141,6 +149,10 @@ export default function App() {
             onAction={sendAction}
             onSendChat={sendChat}
             onSendWhisper={sendWhisper}
+            handoffLocked={handoffLocked}
+            handoffTarget={handoffTarget}
+            onUnlockHandoff={unlockHandoff}
+            onSwitchLocalViewer={switchPassAndPlayViewer}
           />
         )}
       </div>

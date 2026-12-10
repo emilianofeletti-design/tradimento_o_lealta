@@ -128,7 +128,7 @@ export function assignResidualBotAvatars(state: RoomGameState, reshuffleAll = fa
 
 export function createInitialRoomState(params: {
   roomCode: string;
-  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE';
+  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE' | 'PASS_AND_PLAY';
   hostId: string;
   hostName: string;
   hostAvatarId?: string;
@@ -199,9 +199,10 @@ export function createInitialRoomState(params: {
     syncBotRoster(state, state.tactics.totalBotFill);
   } else {
     if (!params.tactics) {
-      state.tactics.totalBotFill = 0;
-    } else if (params.tactics.totalBotFill > 0) {
-      syncBotRoster(state, params.tactics.totalBotFill);
+      state.tactics.totalBotFill = params.mode === 'PASS_AND_PLAY' ? 2 : 0;
+    }
+    if (state.tactics.totalBotFill > 0) {
+      syncBotRoster(state, state.tactics.totalBotFill);
     }
     assignResidualBotAvatars(state);
   }
@@ -376,6 +377,57 @@ export function addHumanPlayer(
   return {ok: true};
 }
 
+export function removeLocalHumanPlayer(state: RoomGameState, playerId: string) {
+  if (state.phase !== 'LOBBY') return;
+  const target = state.players.find((p) => p.id === playerId && !p.isBot);
+  if (!target || target.isHost) return;
+  state.players = state.players.filter((p) => p.id !== playerId);
+  assignResidualBotAvatars(state);
+  state.updatedAt = Date.now();
+}
+
+export function getNextPendingHumanId(
+  state: RoomGameState,
+  afterPlayerId?: string
+): string | null {
+  const isPending = (p: Player): boolean => {
+    if (p.isBot || !p.alive || p.hasLeft) return false;
+    switch (state.phase) {
+      case 'ROLE_REVEAL':
+      case 'ROUND_TABLE':
+      case 'BANISHMENT_REVEAL':
+      case 'BREAKFAST_REVEAL':
+        return !state.readyConfirmations[p.id];
+      case 'MISSION':
+        return !state.missionActions[p.id];
+      case 'MINI_GAME':
+        return !state.readyConfirmations[p.id];
+      case 'BANISHMENT_VOTE':
+        return !state.banishmentVotes[p.id];
+      case 'NIGHT_CONCLAVE':
+        return !(state.nightTraitorTargets[p.id] || state.nightFaithfulNotes[p.id]);
+      case 'FIRE_OF_TRUTH':
+        return !state.fireChoices[p.id];
+      default:
+        return false;
+    }
+  };
+
+  const humans = state.players.filter((p) => !p.isBot && p.alive && !p.hasLeft);
+  if (humans.length === 0) return null;
+  if (afterPlayerId) {
+    const startIdx = humans.findIndex((h) => h.id === afterPlayerId);
+    if (startIdx >= 0) {
+      for (let offset = 1; offset <= humans.length; offset++) {
+        const candidate = humans[(startIdx + offset) % humans.length];
+        if (isPending(candidate)) return candidate.id;
+      }
+      return null;
+    }
+  }
+  return humans.find(isPending)?.id ?? null;
+}
+
 export function updatePlayerAvatar(
   state: RoomGameState,
   playerId: string,
@@ -447,7 +499,11 @@ function addSystemChat(state: RoomGameState, text: string, channel: 'PUBLIC' | '
 }
 
 function setPhaseTimer(state: RoomGameState, multiplier = 1) {
-  if (state.tactics.turnDurationSec === 0 || state.mode === 'SOLO_OFFLINE') {
+  if (
+    state.tactics.turnDurationSec === 0 ||
+    state.mode === 'SOLO_OFFLINE' ||
+    state.mode === 'PASS_AND_PLAY'
+  ) {
     state.phaseEndsAt = null;
   } else {
     state.phaseEndsAt = Date.now() + state.tactics.turnDurationSec * 1000 * multiplier;

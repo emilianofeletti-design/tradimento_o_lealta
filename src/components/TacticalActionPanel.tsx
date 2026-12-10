@@ -64,20 +64,21 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
   );
 
   const me = view.players.find((p) => p.id === view.meId);
+  const isPassAndPlay = view.mode === 'PASS_AND_PLAY';
+  const isPublicTableView = isPassAndPlay && !me;
   const isHost = Boolean(me?.isHost);
   const isAlive = Boolean(me?.alive);
   const isTraitor = view.myRole === 'TRAITOR';
+  const canAdvanceStage = view.mode === 'SOLO_OFFLINE' || isPassAndPlay || isHost;
 
-  // Reset local selection & smart-collapse roster on active decision phases on mobile
+  // Reset local selection, role reveal & smart-collapse roster on phase/player transitions
   useEffect(() => {
     setSelectedTarget('');
     setShowLockedChoice(false);
     setNightMode('MURDER');
     setMobileRosterOpen(!COMPACT_ROSTER_PHASES.has(view.phase));
-    if (view.phase !== 'ROLE_REVEAL') {
-      setRoleRevealed(false);
-    }
-  }, [view.phase, view.round, view.runoffCandidates?.length]);
+    setRoleRevealed(false);
+  }, [view.phase, view.round, view.runoffCandidates?.length, view.meId]);
 
   // Countdown timer
   useEffect(() => {
@@ -114,47 +115,64 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-4">
-      {/* Privacy Role Veil Strip — compact 1-row bar on mobile, hidden by default */}
-      <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3 sm:p-4">
-        <div className="flex items-center justify-between gap-2.5 sm:gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs text-[#8E949E] truncate">
-              Identità privata · {isAlive ? 'In gioco' : 'Eliminato'}
-              {view.myHasShield ? ' · Scudo attivo' : ''}
-            </p>
-            {roleRevealed ? (
-              <div className="mt-0.5 sm:mt-1">
-                <p
-                  className={`font-display text-base sm:text-lg font-semibold ${
-                    isTraitor ? 'text-[#F09A9A]' : 'text-[#8FD1AE]'
-                  }`}
-                >
-                  {isTraitor ? 'Sei un Traditore' : 'Sei un Leale'}
-                </p>
-                {isTraitor && fellowNames.length > 0 && (
-                  <p className="text-xs text-[#C4C7CE] mt-0.5">
-                    Complici: <strong className="text-white">{fellowNames.join(', ')}</strong>
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-[#C4C7CE] flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-[#C9A45C] shrink-0" />
-                <span className="truncate">Schermo velato per la privacy</span>
+      {/* Privacy Role Veil Strip or Shared Table Banner */}
+      {isPublicTableView ? (
+        <div className="rounded-2xl border border-[#C9A45C]/30 bg-[#15181C]/90 backdrop-blur-sm p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] sm:text-xs text-[#C9A45C] font-medium">
+                Tavolo Condiviso · Passa il Telefono
               </p>
-            )}
+              <p className="mt-0.5 text-xs sm:text-sm text-[#DCE0E6]">
+                Nessun segreto visibile: tocca il tuo nome nella barra in alto per aprire chat privata o dossier.
+              </p>
+            </div>
+            <Lock className="w-4 h-4 text-[#C9A45C] shrink-0" />
           </div>
-
-          <button
-            type="button"
-            onClick={() => setRoleRevealed((r) => !r)}
-            className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-white/12 bg-[#1D2128] text-xs font-medium text-[#F4F3EE] hover:bg-[#262B34] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {roleRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4 text-[#C9A45C]" />}
-            <span>{roleRevealed ? 'Nascondi' : 'Rivela'}</span>
-          </button>
         </div>
-      </div>
+      ) : (
+        <div className="rounded-2xl border border-white/10 bg-[#15181C]/90 backdrop-blur-sm p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-2.5 sm:gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] sm:text-xs text-[#8E949E] truncate">
+                {isPassAndPlay && me ? `${me.name} · ` : 'Identità privata · '}
+                {isAlive ? 'In gioco' : 'Eliminato'}
+                {view.myHasShield ? ' · Scudo attivo' : ''}
+              </p>
+              {roleRevealed ? (
+                <div className="mt-0.5 sm:mt-1">
+                  <p
+                    className={`font-display text-base sm:text-lg font-semibold ${
+                      isTraitor ? 'text-[#F09A9A]' : 'text-[#8FD1AE]'
+                    }`}
+                  >
+                    {isTraitor ? 'Sei un Traditore' : 'Sei un Leale'}
+                  </p>
+                  {isTraitor && fellowNames.length > 0 && (
+                    <p className="text-xs text-[#C4C7CE] mt-0.5">
+                      Complici: <strong className="text-white">{fellowNames.join(', ')}</strong>
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-[#C4C7CE] flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#C9A45C] shrink-0" />
+                  <span className="truncate">Schermo velato per la privacy</span>
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setRoleRevealed((r) => !r)}
+              className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border border-white/12 bg-[#1D2128] text-xs font-medium text-[#F4F3EE] hover:bg-[#262B34] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {roleRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4 text-[#C9A45C]" />}
+              <span>{roleRevealed ? 'Nascondi' : 'Rivela'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Active GM Procedural Event Banner */}
       {view.activeEvent && view.phase !== 'GAME_OVER' && (
@@ -185,7 +203,11 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <div className="min-w-0">
             <p className="text-xs text-[#C9A45C] font-medium">
               Giorno {view.round}
-              {view.mode === 'MULTIPLAYER' ? ` · ${actedHumans}/${aliveHumans.length} pronti` : ''}
+              {view.mode === 'MULTIPLAYER'
+                ? ` · ${actedHumans}/${aliveHumans.length} pronti`
+                : isPassAndPlay && me && view.phase !== 'GAME_OVER'
+                  ? ` · Turno di ${me.name}`
+                  : ''}
             </p>
             <h2 className="mt-0.5 font-display text-lg font-semibold text-[#F4F3EE] truncate">
               {phaseTitle(view.phase)}
@@ -242,7 +264,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <div className="mt-3.5 sm:mt-4 space-y-3">
             {!isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : view.myCurrentAction ? (
@@ -317,7 +339,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
             {!isAlive ? (
               <div className="space-y-3">
                 <SpectatorNotice
-                  canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                  canAdvance={canAdvanceStage}
                   onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
                 />
                 <button
@@ -373,9 +395,17 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
                 </div>
               )}
 
-              {!isAlive ? (
+              {isPassAndPlay ? (
+                <button
+                  type="button"
+                  onClick={() => onAction({type: 'CONFIRM_READY'})}
+                  className="w-full min-h-[50px] px-5 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer"
+                >
+                  Passa alla Votazione di Esilio
+                </button>
+              ) : !isAlive ? (
                 <SpectatorNotice
-                  canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                  canAdvance={canAdvanceStage}
                   onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
                 />
               ) : view.myCurrentAction ? (
@@ -398,7 +428,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             {!isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : view.myCurrentAction ? (
@@ -526,9 +556,17 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               </div>
             )}
 
-            {!isAlive ? (
+            {isPassAndPlay ? (
+              <button
+                type="button"
+                onClick={() => onAction({type: 'CONFIRM_READY'})}
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+              >
+                Prosegui verso la Notte
+              </button>
+            ) : !isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : !view.myCurrentAction ? (
@@ -550,7 +588,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <div className="mt-3.5 sm:mt-4 space-y-3.5 sm:space-y-4">
             {!isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : view.myCurrentAction ? (
@@ -762,9 +800,17 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               )}
             </div>
 
-            {!isAlive ? (
+            {isPassAndPlay ? (
+              <button
+                type="button"
+                onClick={() => onAction({type: 'CONFIRM_READY'})}
+                className="w-full min-h-[50px] rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm hover:bg-[#D6B46E] transition-colors cursor-pointer"
+              >
+                Inizia il Giorno {view.round + 1}
+              </button>
+            ) : !isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : !view.myCurrentAction ? (
@@ -786,7 +832,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
           <div className="mt-3.5 sm:mt-4 space-y-4">
             {!isAlive ? (
               <SpectatorNotice
-                canAdvance={view.mode === 'SOLO_OFFLINE' || isHost}
+                canAdvance={canAdvanceStage}
                 onAdvance={() => onAction({type: 'FORCE_ADVANCE'})}
               />
             ) : view.myCurrentAction ? (
@@ -840,7 +886,7 @@ export const TacticalActionPanel: React.FC<TacticalActionPanelProps> = ({
               <p className="mt-2 text-sm text-[#DCE0E6] leading-relaxed">{view.winReason}</p>
             </div>
 
-            {isHost && (
+            {(isHost || isPassAndPlay) && (
               <button
                 type="button"
                 onClick={onRestartToLobby}

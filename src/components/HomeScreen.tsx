@@ -1,16 +1,17 @@
 import React, {useState} from 'react';
-import type {User} from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
   BellOff,
   Bot,
-  Cloud,
+  ChevronDown,
+  ChevronUp,
   KeyRound,
   Loader2,
-  LogOut,
   RotateCcw,
+  Server,
   Shield,
+  Smartphone,
   Users,
   Volume2,
   VolumeX,
@@ -28,15 +29,15 @@ interface HomeScreenProps {
   onChangeAvatar: (avatarId: string) => void;
   hasSavedSolo: boolean;
   isConnecting?: boolean;
-  cloudUser?: User | null;
-  needsCloudSignIn?: boolean;
-  onSignInCloud?: () => Promise<unknown>;
-  onSignOutCloud?: () => Promise<unknown>;
+  hasLocalBackend: boolean | null;
+  customServerUrl: string;
+  onChangeServerUrl: (url: string) => void;
   error: string | null;
   onClearError: () => void;
   onCreateMultiplayer: (name: string) => void;
   onJoinMultiplayer: (code: string, name: string) => void;
   onStartSolo: (name: string) => void;
+  onStartPassAndPlay: (name: string) => void;
   onResumeSolo: () => void;
   pushPermission: NotificationPermission;
   soundEnabled: boolean;
@@ -55,15 +56,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onChangeAvatar,
   hasSavedSolo,
   isConnecting = false,
-  cloudUser = null,
-  needsCloudSignIn = false,
-  onSignInCloud,
-  onSignOutCloud,
+  hasLocalBackend,
+  customServerUrl,
+  onChangeServerUrl,
   error,
   onClearError,
   onCreateMultiplayer,
   onJoinMultiplayer,
   onStartSolo,
+  onStartPassAndPlay,
   onResumeSolo,
   pushPermission,
   soundEnabled,
@@ -71,15 +72,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onToggleSound,
 }) => {
   const [joinCode, setJoinCode] = useState(initialRoomCode);
-  const [activeMode, setActiveMode] = useState<'CREATE' | 'JOIN' | 'SOLO'>(
-    initialRoomCode ? 'JOIN' : 'CREATE'
+  const [activeMode, setActiveMode] = useState<'PASS_AND_PLAY' | 'SOLO' | 'CREATE' | 'JOIN'>(
+    initialRoomCode ? 'JOIN' : 'PASS_AND_PLAY'
   );
+  const [showServerConfig, setShowServerConfig] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onClearError();
-    if (activeMode === 'CREATE') {
+    if (activeMode === 'PASS_AND_PLAY') {
+      onStartPassAndPlay(playerName);
+    } else if (activeMode === 'CREATE') {
       onCreateMultiplayer(playerName);
     } else if (activeMode === 'JOIN') {
       onJoinMultiplayer(joinCode, playerName);
@@ -165,43 +169,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
               {/* Entry Form Card */}
               <div className="mt-6 rounded-2xl border border-white/10 bg-[#15181C]/86 backdrop-blur-sm p-5 sm:p-6">
-                {/* Interactive Segmented Mode Control */}
+                {/* Interactive 4-Mode Control — zero keys, zero login */}
                 <div
                   role="tablist"
                   aria-label="Modalità di gioco"
-                  className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0E1012] border border-white/8"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[#0E1012] border border-white/8"
                 >
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={activeMode === 'CREATE'}
+                    aria-selected={activeMode === 'PASS_AND_PLAY'}
                     onClick={() => {
-                      setActiveMode('CREATE');
+                      setActiveMode('PASS_AND_PLAY');
                       onClearError();
                     }}
-                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
-                      activeMode === 'CREATE'
-                        ? 'bg-[#22262D] text-[#F4F3EE]'
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      activeMode === 'PASS_AND_PLAY'
+                        ? 'bg-[#22262D] text-[#E9D39D]'
                         : 'text-[#8E949E] hover:text-white'
                     }`}
                   >
-                    Crea Stanza
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeMode === 'JOIN'}
-                    onClick={() => {
-                      setActiveMode('JOIN');
-                      onClearError();
-                    }}
-                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
-                      activeMode === 'JOIN'
-                        ? 'bg-[#22262D] text-[#F4F3EE]'
-                        : 'text-[#8E949E] hover:text-white'
-                    }`}
-                  >
-                    Unisciti
+                    Passa Telefono
                   </button>
                   <button
                     type="button"
@@ -211,13 +199,45 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       setActiveMode('SOLO');
                       onClearError();
                     }}
-                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                       activeMode === 'SOLO'
                         ? 'bg-[#22262D] text-[#F4F3EE]'
                         : 'text-[#8E949E] hover:text-white'
                     }`}
                   >
                     Singolo Offline
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMode === 'CREATE'}
+                    onClick={() => {
+                      setActiveMode('CREATE');
+                      onClearError();
+                    }}
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      activeMode === 'CREATE'
+                        ? 'bg-[#22262D] text-[#F4F3EE]'
+                        : 'text-[#8E949E] hover:text-white'
+                    }`}
+                  >
+                    Crea Online
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMode === 'JOIN'}
+                    onClick={() => {
+                      setActiveMode('JOIN');
+                      onClearError();
+                    }}
+                    className={`min-h-[44px] px-2 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      activeMode === 'JOIN'
+                        ? 'bg-[#22262D] text-[#F4F3EE]'
+                        : 'text-[#8E949E] hover:text-white'
+                    }`}
+                  >
+                    Unisciti
                   </button>
                 </div>
 
@@ -270,47 +290,76 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </div>
                   )}
 
-                  {activeMode !== 'SOLO' && (
-                    <div className="rounded-xl border border-white/8 bg-[#0E1012]/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                      {cloudUser ? (
-                        <>
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Cloud className="w-3.5 h-3.5 text-[#4DA37A] shrink-0" />
-                            <span className="text-[#C4C7CE] truncate">
-                              Cloud attivo · {cloudUser.displayName || cloudUser.email}
-                            </span>
-                          </div>
-                          {onSignOutCloud && (
-                            <button
-                              type="button"
-                              onClick={() => void onSignOutCloud()}
-                              className="text-[#8E949E] hover:text-white inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                            >
-                              <LogOut className="w-3.5 h-3.5" />
-                              <span>Esci</span>
-                            </button>
+                  {(activeMode === 'CREATE' || activeMode === 'JOIN') && (
+                    <div className="rounded-xl border border-white/8 bg-[#0E1012]/80 p-3 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Server
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              hasLocalBackend === true
+                                ? 'text-[#4DA37A]'
+                                : hasLocalBackend === false
+                                  ? 'text-[#C9A45C]'
+                                  : 'text-[#8E949E]'
+                            }`}
+                          />
+                          <span className="text-[#C4C7CE] truncate">
+                            {hasLocalBackend === true
+                              ? 'Server stanze online pronto (0 chiavi richieste)'
+                              : hasLocalBackend === false
+                                ? 'Sito statico: nessun server attivo qui'
+                                : 'Verifica server stanze...'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowServerConfig((s) => !s)}
+                          className="text-[#E9D39D] hover:text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <span>URL Server</span>
+                          {showServerConfig ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
                           )}
-                        </>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Cloud className="w-3.5 h-3.5 text-[#C9A45C] shrink-0" />
-                            <span className="text-[#A2A7B0] truncate">
-                              {needsCloudSignIn
-                                ? 'Multiplayer Cloud (GitHub Pages): accedi con Google'
-                                : 'Stanze Cloud disponibili per giocare anche da GitHub'}
-                            </span>
-                          </div>
-                          {onSignInCloud && (
-                            <button
-                              type="button"
-                              onClick={() => void onSignInCloud()}
-                              className="text-[#E9D39D] hover:text-white font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              Accedi
-                            </button>
-                          )}
-                        </>
+                        </button>
+                      </div>
+
+                      {hasLocalBackend === false && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/6">
+                          <span className="text-[#A2A7B0] leading-relaxed">
+                            Per giocare gratis tra amici senza server usa Passa il Telefono.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveMode('PASS_AND_PLAY');
+                              onClearError();
+                            }}
+                            className="text-[#E9D39D] font-medium hover:underline whitespace-nowrap cursor-pointer"
+                          >
+                            Passa a Tavolo Locale →
+                          </button>
+                        </div>
+                      )}
+
+                      {showServerConfig && (
+                        <div className="pt-2 border-t border-white/6 space-y-1.5">
+                          <label
+                            htmlFor="custom-server-input"
+                            className="block text-[11px] text-[#8E949E]"
+                          >
+                            Indirizzo server Node opzionale (es. http://192.168.1.50:3000)
+                          </label>
+                          <input
+                            id="custom-server-input"
+                            type="url"
+                            value={customServerUrl}
+                            onChange={(e) => onChangeServerUrl(e.target.value)}
+                            placeholder="Vuoto = server corrente"
+                            className="w-full min-h-[38px] rounded-lg border border-white/12 bg-[#14171B] px-3 text-xs text-white placeholder-[#5D636E] focus:outline-none focus:border-[#C9A45C]"
+                          />
+                        </div>
                       )}
                     </div>
                   )}
@@ -326,35 +375,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   <button
                     type="submit"
-                    disabled={isConnecting && activeMode !== 'SOLO'}
+                    disabled={isConnecting && (activeMode === 'CREATE' || activeMode === 'JOIN')}
                     className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#C9A45C] text-[#0E1012] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#D6B46E] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-70 disabled:cursor-wait"
                   >
-                    {isConnecting && activeMode !== 'SOLO' ? (
+                    {isConnecting && (activeMode === 'CREATE' || activeMode === 'JOIN') ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         <span>Connessione al server...</span>
                       </>
                     ) : (
                       <>
+                        {activeMode === 'PASS_AND_PLAY' && (
+                          <>
+                            <Smartphone className="w-4 h-4" />
+                            <span>Prepara Tavolo (Passa il Telefono)</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
                         {activeMode === 'CREATE' && (
                           <>
                             <Users className="w-4 h-4" />
-                            <span>
-                              {needsCloudSignIn
-                                ? 'Accedi con Google e Crea Stanza'
-                                : 'Crea Stanza Virtuale'}
-                            </span>
+                            <span>Crea Stanza Online</span>
                             <ArrowRight className="w-4 h-4" />
                           </>
                         )}
                         {activeMode === 'JOIN' && (
                           <>
                             <KeyRound className="w-4 h-4" />
-                            <span>
-                              {needsCloudSignIn
-                                ? 'Accedi con Google ed Entra'
-                                : 'Entra nella Stanza'}
-                            </span>
+                            <span>Entra nella Stanza</span>
                             <ArrowRight className="w-4 h-4" />
                           </>
                         )}

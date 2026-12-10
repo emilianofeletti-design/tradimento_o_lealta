@@ -243,7 +243,7 @@ export interface RoundResolution {
 
 export interface RoomGameState {
   roomCode: string;
-  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE';
+  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE' | 'PASS_AND_PLAY';
   seed: number;
   rngStep: number;
   phase: GamePhase;
@@ -304,7 +304,7 @@ export interface ProjectedPlayer {
 
 export interface ClientGameView {
   roomCode: string;
-  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE';
+  mode: 'MULTIPLAYER' | 'SOLO_OFFLINE' | 'PASS_AND_PLAY';
   phase: GamePhase;
   round: number;
   prizePot: number;
